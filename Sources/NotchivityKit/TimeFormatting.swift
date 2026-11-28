@@ -6,8 +6,8 @@ public enum TimeFormatting {
         let days = secondsRemaining / 86_400
         let hours = (secondsRemaining % 86_400) / 3600
         let minutes = (secondsRemaining % 3600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if days > 0 { return hours > 0 ? "\(days)d \(hours)h" : "\(days)d" }
+        if hours > 0 { return minutes > 0 ? "\(hours)h \(minutes)m" : "\(hours)h" }
         return minutes > 0 ? "\(minutes)m" : "<1m"
     }
 

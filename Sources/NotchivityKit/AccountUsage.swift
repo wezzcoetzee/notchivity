@@ -16,13 +16,21 @@ public struct AccountUsage: Equatable, Identifiable {
     /// When the reading was taken, for sources that read a recorded value rather than poll
     /// live. Nil means it is as fresh as the last refresh.
     public var observedAt: Double?
+    /// The allowance period this reading belongs to has ended and nothing has run since, so the
+    /// usage is unknown. Not a failure: opening the CLI is the way to learn the next period.
+    public var periodEnded = false
     /// A name the user typed in Settings, replacing the one discovered from the sign-in.
     public var customLabel: String?
     /// The Claude sign-in's `CLAUDE_CONFIG_DIR`, so a fix opens Claude Code on the right account.
     public var configDirectory: String?
 
-    /// The setup fix for this account's failure, aimed at this account's sign-in.
+    /// The setup fix for this account's failure, aimed at this account's sign-in. Codex and Grok
+    /// only record usage when their CLI runs, so any failure but a rate limit is fixed by opening it.
     public var fix: SetupCheck.Fix? {
+        if periodEnded { return .runInTerminal("grok") }
+        if provider != .claude, let failure, failure != .http(429), failure != .keychain, failure != .unreachable {
+            return .runInTerminal(provider == .codex ? "codex" : "grok")
+        }
         guard case .openClaudeCode = failure?.fix else { return failure?.fix }
         return .openClaudeCode(configDirectory: configDirectory)
     }

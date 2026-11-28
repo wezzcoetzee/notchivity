@@ -4,11 +4,13 @@ import Foundation
 public struct Event: Equatable, Identifiable {
     public enum Kind: String, CaseIterable {
         case ciFailed, conflicts, changesRequested, newThreads, approved, ready, merged
-        case usageThreshold, limitReset, spendThreshold, fetchBroken
+        case usageThreshold, limitReset, spendThreshold, fetchBroken, usageBroken
         /// The one-time "ready" peek the first time setup passes. Never a notification.
         case welcome
+        /// The result of a Slack ask that finished after the panel closed. Never a notification.
+        case askResult
 
-        public static var configurable: [Kind] { allCases.filter { $0 != .welcome } }
+        public static var configurable: [Kind] { allCases.filter { $0 != .welcome && $0 != .askResult } }
 
         public var title: String {
             switch self {
@@ -19,11 +21,13 @@ public struct Event: Equatable, Identifiable {
             case .approved: return "Approved"
             case .ready: return "Ready to merge"
             case .merged: return "Merged"
-            case .usageThreshold: return "Usage threshold"
+            case .usageThreshold: return "Usage alert"
             case .limitReset: return "Usage reset"
             case .spendThreshold: return "Spend alert"
             case .fetchBroken: return "PR fetch failing"
+            case .usageBroken: return "Usage failing"
             case .welcome: return "Setup done"
+            case .askResult: return "Ask for review"
             }
         }
 
@@ -31,7 +35,16 @@ public struct Event: Equatable, Identifiable {
         public var notifiesByDefault: Bool {
             switch self {
             case .ciFailed, .conflicts, .changesRequested, .approved, .ready, .usageThreshold, .spendThreshold: return true
-            case .newThreads, .merged, .limitReset, .fetchBroken, .welcome: return false
+            case .newThreads, .merged, .limitReset, .fetchBroken, .usageBroken, .welcome, .askResult: return false
+            }
+        }
+
+        /// A change the expanded panel's rows already show, so its peek is dropped while the panel is
+        /// open. Faults and results are not in the rows and still play.
+        public var isShownInRows: Bool {
+            switch self {
+            case .welcome, .askResult, .fetchBroken, .usageBroken: return false
+            default: return true
             }
         }
 
@@ -50,7 +63,9 @@ public struct Event: Equatable, Identifiable {
             case .limitReset: label = n > 1 ? "usage resets" : "usage reset"
             case .spendThreshold: label = n > 1 ? "spend alerts" : "spend alert"
             case .fetchBroken: label = "PR fetch failing"
+            case .usageBroken: label = "usage failing"
             case .welcome: label = "setup done"
+            case .askResult: label = "ask for review"
             }
             return n > 1 ? "\(n) \(label)" : label
         }
@@ -73,6 +88,33 @@ public struct Event: Equatable, Identifiable {
 
     public static func == (a: Event, b: Event) -> Bool {
         a.kind == b.kind && a.headline == b.headline && a.detail == b.detail
+    }
+}
+
+/// Tells a usage outage from a blip: one "usage failing" event per account per outage, after
+/// three failed reads in a row or the first 401 after a good reading, and never on the first
+/// read after launch. An account that reads again is re-armed.
+public struct UsageOutages {
+    private var failedReads: [String: Int] = [:]
+    private var hadGoodReading: Set<String> = []
+    private var raised: Set<String> = []
+
+    public init() {}
+
+    public mutating func update(_ accounts: [AccountUsage]) -> [Event] {
+        accounts.compactMap { account in
+            guard let failure = account.failure else {
+                failedReads[account.id] = 0
+                hadGoodReading.insert(account.id)
+                raised.remove(account.id)
+                return nil
+            }
+            let reads = failedReads[account.id, default: 0] + 1
+            failedReads[account.id] = reads
+            let sudden = failure == .http(401) && hadGoodReading.contains(account.id)
+            guard reads >= 3 || sudden, raised.insert(account.id).inserted else { return nil }
+            return Event(kind: .usageBroken, headline: "usage failing · \(account.displayLabel)", detail: failure.short, tone: .warn)
+        }
     }
 }
 
@@ -152,13 +194,13 @@ public enum EventDiff {
                     events.append(
                         .init(
                             kind: .usageThreshold,
-                            headline: "\(window.rawValue) at \(Int(now))% · \(account.displayLabel)",
+                            headline: "\(window.label) at \(Int(now))% · \(account.displayLabel)",
                             detail: detail.isEmpty ? nil : detail, tone: crossed >= 90 ? .bad : crossed >= 75 ? .warn : .dim))
                 }
                 if then >= 20 && now < then - 15 {
                     events.append(
                         .init(
-                            kind: .limitReset, headline: "\(window.rawValue) reset · \(account.displayLabel)",
+                            kind: .limitReset, headline: "\(window.label) reset · \(account.displayLabel)",
                             detail: "\(Int(then))% → \(Int(now))%", tone: .info))
                 }
             }
@@ -185,10 +227,10 @@ public enum EventDiff {
             let pct = Int(period.now / period.limit * 100)
             let detail =
                 period.name == "today"
-                ? "week \(Spend.money(new.weekCost))" + (weeklyLimit > 0 ? " of \(Spend.limit(weeklyLimit))" : "")
-                : "today \(Spend.money(new.todayCost)) · resets Mon"
+                ? "week \(Spend.limit(new.weekCost))" + (weeklyLimit > 0 ? " of \(Spend.limit(weeklyLimit))" : "")
+                : "today \(Spend.limit(new.todayCost)) · resets Mon"
             return Event(
-                kind: .spendThreshold, headline: "spend at \(pct)% \(period.name) · \(Spend.money(period.now)) of \(Spend.limit(period.limit))",
+                kind: .spendThreshold, headline: "spend at \(pct)% \(period.name) · \(Spend.limit(period.now)) of \(Spend.limit(period.limit))",
                 detail: detail, tone: crossed >= 90 ? .bad : crossed >= 75 ? .warn : .dim)
         }
     }

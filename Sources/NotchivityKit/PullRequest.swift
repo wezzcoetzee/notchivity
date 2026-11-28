@@ -6,10 +6,10 @@ public enum PRCategory: String, CaseIterable {
 
     public var title: String {
         switch self {
-        case .failing: return "Failing"
-        case .needsAction: return "Needs action"
-        case .ready: return "Ready"
-        case .awaitingReview: return "Awaiting review"
+        case .failing: return "failing"
+        case .needsAction: return "needs action"
+        case .ready: return "ready"
+        case .awaitingReview: return "awaiting review"
         }
     }
 }
@@ -63,6 +63,10 @@ public struct PullRequest: Equatable, Identifiable {
         return reviewedByHuman ? .needsAction : .awaitingReview
     }
 
+    /// An unreviewed draft with no CI running: it asks for nothing yet, so its dot is Standby Grey
+    /// rather than the blue its flags deny. Its category, and so its order, is unchanged.
+    public var idleDraft: Bool { draft && approvals == 0 && ci != .pending && category == .awaitingReview }
+
     /// Short status words for the row's right-hand column, most urgent first.
     public var flags: [(text: String, tone: Tone)] {
         var out: [(String, Tone)] = []
@@ -101,6 +105,21 @@ public enum Tone {
         case .info, .waiting: return 1
         case .dim: return 0
         }
+    }
+}
+
+/// Lets one open of a URL through and ignores the same URL again within `window`, so the second
+/// click of a double-click on a PR row does not open a second tab.
+public struct RepeatOpenGate {
+    public let window: TimeInterval
+    private var last: (url: URL, at: Date)?
+
+    public init(window: TimeInterval = 0.5) { self.window = window }
+
+    public mutating func allows(_ url: URL, at now: Date = Date()) -> Bool {
+        if let last, last.url == url, now.timeIntervalSince(last.at) < window { return false }
+        last = (url, now)
+        return true
     }
 }
 

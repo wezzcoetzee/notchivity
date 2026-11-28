@@ -60,7 +60,7 @@ enum Screenshots {
         save(panel(ExpandedView(model: selecting, geometry: expanded)), "expanded-selection", dir)
 
         let posted = demoModel()
-        posted.loadDemoStatus(slack: "posted 2 PRs to Slack")
+        posted.loadDemoStatus(slack: "asked for review of 2 PRs")
         save(panel(ExpandedView(model: posted, geometry: expanded)), "expanded-slack-status", dir)
 
         let retry = demoModel()
@@ -79,12 +79,27 @@ enum Screenshots {
         firstHover.loadDemoGestureHint()
         save(panel(ExpandedView(model: firstHover, geometry: expanded)), "expanded-first-hover", dir)
 
+        // Setup passed with only optional checks off (Slack among them): the checklist reads "setup
+        // done", so the header has no "setup" link.
+        let settled = demoModel()
+        settled.setup.loadDemo(setupChecks.filter { !$0.required || $0.status == .pass })
+        save(panel(ExpandedView(model: settled, geometry: expanded)), "expanded-setup-done", dir)
+
+        let calmSpend = demoModel(spendDays: calmAfterOver)
+        save(panel(ExpandedView(model: calmSpend, geometry: expanded)), "expanded-spend-calm", dir)
+
         let stale = demoModel()
         stale.loadDemoStalePRs(fetchedAgo: 14 * 60, failure: URLError(.timedOut))
         save(panel(ExpandedView(model: stale, geometry: expanded)), "expanded-stale", dir)
 
         let failing = demoModel(accounts: troubledAccounts(now: Date()), prs: [], prFailure: URLError(.notConnectedToInternet))
         save(panel(ExpandedView(model: failing, geometry: expanded)), "expanded-errors", dir)
+
+        // A lone fault with a long account name, beside a hardware notch: the name gives way, not the reason.
+        let longName = demoModel(accounts: accounts(now: Date()) + [AccountUsage(id: "claude-gmail", label: "Personal Gmail Account", failure: .http(401))])
+        let notched = geometry(.expanded)
+        notched.notchWidth = 190
+        save(panel(ExpandedView(model: longName, geometry: notched)), "expanded-notch-fault", dir)
 
         // Stress states for hardening: long and non-Latin text, every flag, every fault, and a crowd.
         let extremes = demoModel(accounts: extremeAccounts(now: Date()), prs: extremePRs(now: Date()))
@@ -106,6 +121,10 @@ enum Screenshots {
         let setup = SetupModel()
         setup.loadDemo(setupChecks)
         save(panel(SetupView(setup: setup, geometry: expanded)), "setup", dir)
+
+        let firstRun = SetupModel()
+        firstRun.loadDemoFirstRun()
+        save(panel(SetupView(setup: firstRun, geometry: expanded)), "setup-first-run", dir)
 
         let setupKeys = SetupModel()
         setupKeys.loadDemo(setupChecks)
@@ -139,21 +158,26 @@ enum Screenshots {
     }
 
     private static func demoModel(
-        accounts: [AccountUsage]? = nil, prs: [PullRequest]? = nil, prFailure: Error? = nil
+        accounts: [AccountUsage]? = nil, prs: [PullRequest]? = nil, prFailure: Error? = nil, spendDays: [(Double, Int)]? = nil
     ) -> AppModel {
         let model = AppModel()
         model.loadDemo(
             me: "wezzcoetzee", accounts: accounts ?? Self.accounts(now: model.now), prs: prs ?? Self.prs(now: model.now),
-            peek: peeks[2], prFailure: prFailure, spend: spend(now: model.now))
+            peek: peeks[2], prFailure: prFailure, spend: spend(now: model.now, days: spendDays ?? busyWeek))
         return model
     }
 
     /// Thursday of a week with a $60 daily line: Tuesday over it, today amber.
-    private static func spend(now: Date) -> Spend {
-        let costs: [(Double, Int)] = [(41.30, 268_000_000), (63.75, 402_000_000), (29.15, 190_000_000), (48.20, 312_000_000)]
-        return Spend(
+    private static let busyWeek: [(Double, Int)] = [(41.30, 268_000_000), (63.75, 402_000_000), (29.15, 190_000_000), (48.20, 312_000_000)]
+    /// Wednesday after an over-limit Tuesday: today calm (white) beside the overage cap.
+    private static let calmAfterOver: [(Double, Int)] = [(41.30, 268_000_000), (74.10, 471_000_000), (18.40, 121_000_000)]
+
+    /// The week so far as (cost, tokens) from Monday, the last day being today.
+    private static func spend(now: Date, days: [(Double, Int)]) -> Spend {
+        Spend(
             weekStart: Spend.weekStart(of: now),
-            days: costs.map { Spend.Day(cost: $0.0, tokens: $0.1) } + Array(repeating: Spend.Day(), count: 3), today: 3)
+            days: days.map { Spend.Day(cost: $0.0, tokens: $0.1) } + Array(repeating: Spend.Day(), count: 7 - days.count),
+            today: days.count - 1)
     }
 
     /// The black notch shape RootView draws behind every state.
@@ -272,10 +296,14 @@ enum Screenshots {
         Event(kind: .ciFailed, headline: "CI failed · web#318", detail: "fix(web): checkout total rounds twice", tone: .bad),
         Event(kind: .usageThreshold, headline: "session at 88% · Work", detail: "resets 47m", tone: .warn),
         Event(kind: .ready, headline: "ready to merge · notchivity#42", detail: "feat: monitor Grok Build usage", tone: .good),
-        Event(kind: .spendThreshold, headline: "spend at 76% today · $46.00 of $60", detail: "week $180.20 of $400", tone: .warn),
+        Event(kind: .spendThreshold, headline: "spend at 76% today · $46 of $60", detail: "week $180 of $400", tone: .warn),
     ]
 
     private static let extraPeeks = [
+        Event(kind: .welcome, headline: "ready · hover the notch or ⌃⌥N", detail: "notifications and 2 more optional · click for setup", tone: .info),
+        Event(kind: .usageBroken, headline: "usage failing · Work", detail: UsageError.http(401).short, tone: .warn),
+        Event(kind: .askResult, headline: "ask for review failed", detail: "Slack token rejected", tone: .warn),
+        Event(kind: .askResult, headline: "asked for review", detail: "web#318 · api#1204", tone: .dim),
         Event(kind: .merged, headline: "merged · api#1190", detail: "feat(api): idempotent webhooks", tone: .info),
         Event(kind: .fetchBroken, headline: "PR fetch failing", detail: "GitHub unreachable", tone: .warn),
         EventDiff.summary([
@@ -283,6 +311,13 @@ enum Screenshots {
             Event(kind: .ciFailed, headline: "CI failed · web#322", tone: .bad),
             Event(kind: .newThreads, headline: "2 new comments · mobile#80", tone: .warn),
             Event(kind: .merged, headline: "merged · infra#11", tone: .info),
+        ]),
+        // A long ref beside the burst count: the ref gives way, the count never does.
+        EventDiff.summary([
+            Event(kind: .ciFailed, headline: "CI failed · a-very-long-repository-name-in-the-monorepo#123456", tone: .bad),
+            Event(kind: .approved, headline: "approved · api#1204", tone: .good),
+            Event(kind: .merged, headline: "merged · infra#11", tone: .info),
+            Event(kind: .newThreads, headline: "2 new comments · mobile#80", tone: .warn),
         ]),
     ]
 
@@ -293,12 +328,12 @@ enum Screenshots {
             id: "usage.claude-work", title: "usage for Work", status: .fail,
             detail: UsageError.http(401).short, fix: .openClaudeCode()),
         SetupCheck(id: "usage.codex", title: "usage for Codex", status: .pass, detail: "optional · session 12% · week 27%", required: false),
-        SetupCheck(id: "gh", title: "GitHub CLI not signed in", status: .fail, fix: .copy("gh auth login")),
+        SetupCheck(id: "gh", title: "GitHub CLI", status: .fail, detail: "not signed in", fix: .runInTerminal("gh auth login")),
         SetupCheck(
-            id: "notifications", title: "notifications not yet allowed", status: .off,
-            detail: "optional · peeks still work", required: false, fix: .allowNotifications),
-        SetupCheck(id: "login", title: "launch at login", status: .off, detail: "optional", required: false, fix: .enableLoginItem),
-        SetupCheck(id: "slack", title: "Slack review asks", status: .off, detail: "optional", required: false, fix: .openSlackSettings),
+            id: "notifications", title: "notifications", status: .off,
+            detail: "optional · not allowed yet · peeks still work", required: false, fix: .allowNotifications),
+        SetupCheck(id: "login", title: "launch at login", status: .off, detail: "optional · off", required: false, fix: .enableLoginItem),
+        SetupCheck(id: "slack", title: "ask for review in Slack", status: .off, detail: "optional · not set up", required: false, fix: .openSlackSettings),
     ]
 
     private static func accounts(now: Date) -> [AccountUsage] {
@@ -348,7 +383,7 @@ enum Screenshots {
                 sessionResetsAt: t + 30, weeklyResetsAt: t + 6 * 86_400, failure: .http(429)),
             AccountUsage(id: "codex-sessiononly", label: "Codex", provider: .codex, sessionPct: 3),
             AccountUsage(id: "claude-emoji", label: "🚀 東京チーム", sessionPct: 55, weeklyPct: 74, sessionResetsAt: t + 59, weeklyResetsAt: t + 40 * 86_400),
-            AccountUsage(id: "grok-keychain", label: "Grok", provider: .grok, failure: .keychain),
+            AccountUsage(id: "grok-unreadable", label: "Grok", provider: .grok, failure: .unreadable),
         ]
     }
 
@@ -362,7 +397,8 @@ enum Screenshots {
                 "a-very-long-repository-name-in-the-monorepo", 123_456,
                 "refactor(checkout): move the entire pricing, discount, tax and rounding pipeline into a single typed reducer with exhaustive tests",
                 now: now, minutesAgo: 60 * 24 * 400, ci: .success, threads: 1, human: true),
-            pr("i18n", 7, "feat: 日本語のローカライズを追加する 🎌 and العربية support for right-to-left layouts", now: now, minutesAgo: 59, ci: .pending),
+            pr("i18n", 7, "feat: 日本語のローカライズを追加する 🎌", now: now, minutesAgo: 59, ci: .pending),
+            pr("i18n", 10, "feat: دعم الكتابة من اليمين إلى اليسار", now: now, minutesAgo: 61, ci: .success),
             pr("emoji", 8, "🐛🔥💥 fix crash when title is only emoji 🎉🎉🎉🎉🎉🎉🎉🎉", now: now, minutesAgo: 1, ci: .success, approvals: 1),
             pr("docs", 9, "x", now: now, minutesAgo: 0, ci: .none, draft: true),
         ]

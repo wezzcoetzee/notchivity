@@ -10,8 +10,10 @@ final class SettingsWindowController {
     private var window: NSWindow?
     private let navigation = SettingsNavigation()
 
-    /// `tab` jumps to a tab (the setup check's Slack fix lands on General); nil keeps the last one.
-    func show(model: AppModel, tab: SettingsView.Tab? = nil) {
+    /// `tab` jumps to a tab (the setup check's Slack fix lands on PRs); nil keeps the last one.
+    /// `focusSlack` puts the cursor in Channel ID when it is empty or not an ID (selecting it), else
+    /// in Bot token, for "open Slack settings".
+    func show(model: AppModel, tab: SettingsView.Tab? = nil, focusSlack: Bool = false) {
         if let tab { navigation.tab = tab }
         if window == nil {
             let window = NSWindow(
@@ -28,6 +30,7 @@ final class SettingsWindowController {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        if focusSlack { navigation.slackFocusRequests += 1 }
     }
 }
 
@@ -35,11 +38,14 @@ final class SettingsWindowController {
 @MainActor
 final class SettingsNavigation: ObservableObject {
     @Published var tab: SettingsView.Tab
+    /// Bumped to ask the view to focus an empty or bad Channel ID; a counter so a repeat request still fires.
+    @Published var slackFocusRequests = 0
     init(tab: SettingsView.Tab = .general) { self.tab = tab }
 }
 
 /// House-style settings: black, a tab strip, plain rows separated by hairlines. Every control
-/// but the Slack fields writes through; those save on Return, tab switch, window close or quit.
+/// but the Slack fields writes through; those save on Return, focus loss, a pause in typing, tab switch,
+/// window resign-key, close or quit.
 /// There is no Save, and closing never loses an edit.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
@@ -49,15 +55,29 @@ struct SettingsView: View {
     @ObservedObject private var navigation: SettingsNavigation
     @State private var slack = Config.load()
     @State private var slackSaveFailed = false
-    /// Typed but not yet written; saved on Return, window close or quit.
+    /// Typed but not yet written; see the type's doc comment for when it saves.
     @State private var slackDirty = false
+    @State private var slackDebounce: Task<Void, Never>?
+    @FocusState private var slackFocus: SlackField?
     @State private var newThreshold = ""
     @State private var newSpendThreshold = ""
     @State private var proxyURL = Config.load().cliProxyURL ?? ""
     @State private var showingProxyConnection = false
+    /// The current tab's content height, so the window fits it; nil until first measured.
+    @State private var contentHeight: CGFloat?
+
+    private enum SlackField { case channel, token }
+
+    private static let needsApplications = "needs Notchivity in /Applications"
+
+    private static let narrowField: CGFloat = 60
+    private static let maxThresholds = 8
 
     static let width: CGFloat = 560
+    /// The window's height before the first tab is measured.
     static let height: CGFloat = 580
+    /// The tab strip above the scroll area: its 34pt top inset, the tab labels and their padding.
+    private static let tabsHeight: CGFloat = 62
 
     enum Tab: String, CaseIterable { case general = "General", prs = "PRs", usage = "Usage", notifications = "Notifications", displays = "Displays" }
 
@@ -84,19 +104,37 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: scrollHeight)
+            // A capped tab closes on a hairline, as the notch's scrolling list does.
+            .overlay(alignment: .bottom) { if scrollCapped { Rectangle().fill(Color.rule).frame(height: 1) } }
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(width: Self.width)
         .background(Color.black)
         .foregroundStyle(.white)
         .font(.bodyStrong)
         .preferredColorScheme(.dark)
         // At the root, not on the General tab, so they fire whichever tab is showing.
         .onChange(of: navigation.tab) { saveSlack() }
+        .onChange(of: slackFocus) { saveSlack() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in saveSlack() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in saveSlack() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in saveSlack() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             if !slackDirty { slack = Config.load() }
+            // Back from System Settings, where notifications may just have been allowed.
+            if tab == .notifications { setup.refreshNotificationStatus() }
+        }
+        .onChange(of: navigation.slackFocusRequests) {
+            // A hop past this update, so the PRs tab the same request switched to has its fields.
+            Task { @MainActor in
+                let channelOK = trimmed(slack.slackChannel).map(Config.isChannelID) ?? false
+                slackFocus = channelOK ? .token : .channel
+                // Selected, so pasting the real value replaces a bad one.
+                Task { @MainActor in (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil) }
+            }
         }
         .sheet(isPresented: $showingProxyConnection) {
             CLIProxyConnectionView { savedURL in
@@ -106,7 +144,13 @@ struct SettingsView: View {
         }
     }
 
-    /// Cmd-1 to Cmd-5 switch tabs, matching macOS Settings windows.
+    /// Each tab sizes the window to its rows, as macOS settings windows do, up to 80% of the screen.
+    private var maxScrollHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 900) * 0.8 - Self.tabsHeight }
+    private var scrollHeight: CGFloat { min(contentHeight ?? Self.height - Self.tabsHeight, maxScrollHeight) }
+    private var scrollCapped: Bool { (contentHeight ?? 0) > maxScrollHeight }
+
+    /// Cmd-1 to Cmd-5 switch tabs, matching macOS Settings windows, and each tab's tooltip says so.
+    /// Every tab is Body Strong, so only colour marks the selected one and no width shifts.
     private var tabs: some View {
         HStack(spacing: 18) {
             ForEach(Array(Tab.allCases.enumerated()), id: \.element) { index, item in
@@ -114,16 +158,19 @@ struct SettingsView: View {
                     navigation.tab = item
                 } label: {
                     Text(item.rawValue)
-                        .font(.body)
                         .foregroundStyle(tab == item ? .white : Color.dim)
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .help("⌘\(index + 1)")
+                .accessibilityLabel("\(item.rawValue) tab")
                 .accessibilityAddTraits(tab == item ? .isSelected : [])
             }
             Spacer()
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
         .padding(.horizontal, 20)
         .padding(.top, 34)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.track).frame(height: 1) }
@@ -132,28 +179,33 @@ struct SettingsView: View {
     // MARK: Rows
 
     /// A disabled row dims its title too, so switches that cannot change do not read as live.
-    /// `rule: false` for a title row whose control is the chip row below it, so one hairline closes the pair.
+    /// `rule: false` for a title row whose control is the chip row below it: one hairline closes the pair,
+    /// and the title drops the row's minimum height so it sits on its chips.
+    /// A nil title leaves only the detail, for a note that applies to the whole section.
     private func row<Control: View>(
-        _ title: String, detail: String? = nil, detailColor: Color = .dim, disabled: Bool = false, rule: Bool = true,
+        _ title: String?, detail: String? = nil, detailColor: Color = .dim, disabled: Bool = false, rule: Bool = true,
         @ViewBuilder control: () -> Control
     ) -> some View {
         HStack(alignment: .center, spacing: 20) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).foregroundStyle(disabled ? Color.dim : .white)
+                if let title { Text(title).foregroundStyle(disabled ? Color.dim : .white) }
                 if let detail { Text(detail).font(.detail).foregroundStyle(detailColor) }
             }
             Spacer()
             control().disabled(disabled)
         }
-        .padding(.vertical, 8)
+        .padding(.top, 8)
+        .padding(.bottom, rule ? 8 : 0)
         // The dashboard's 43pt row, so Settings and the notch share one rhythm.
-        .frame(minHeight: ExpandedView.rowHeight)
+        .frame(minHeight: rule ? ExpandedView.rowHeight : 0)
         .overlay(alignment: .bottom) { if rule { Rectangle().fill(Color.rule).frame(height: 1) } }
     }
 
-    private func toggle(_ title: String, detail: String? = nil, _ binding: Binding<Bool>, disabled: Bool = false) -> some View {
-        row(title, detail: detail, disabled: disabled) {
-            Toggle(title, isOn: binding).toggleStyle(.switch).labelsHidden().controlSize(.small).tint(.white)
+    private func toggle(
+        _ title: String, detail: String? = nil, detailColor: Color = .dim, _ binding: Binding<Bool>, disabled: Bool = false
+    ) -> some View {
+        row(title, detail: detail, detailColor: detailColor, disabled: disabled) {
+            Toggle(title, isOn: binding).toggleStyle(.switch).labelsHidden().controlSize(.small)
         }
     }
 
@@ -206,6 +258,7 @@ struct SettingsView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel(title)
+            .accessibilityValue(options.first { $0.0 == binding.wrappedValue }?.1 ?? "")
         }
     }
 
@@ -226,7 +279,7 @@ struct SettingsView: View {
 
     private func field(
         _ title: String, detail: String? = nil, detailColor: Color = .dim, placeholder: String, _ binding: Binding<String>,
-        secure: Bool = false, width: CGFloat = 260
+        secure: Bool = false, width: CGFloat = 260, focus: SlackField? = nil
     ) -> some View {
         row(title, detail: detail, detailColor: detailColor) {
             chip {
@@ -238,6 +291,7 @@ struct SettingsView: View {
                 .multilineTextAlignment(.trailing)
                 .frame(width: width)
                 .accessibilityLabel(title)
+                .focused($slackFocus, equals: focus)
             }
         }
     }
@@ -250,45 +304,40 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             if inApplications || !Notifier.shared.available {
                 toggle(
-                    "Launch at login", detail: inApplications ? nil : "needs the app in /Applications",
+                    "Launch at login", detail: loginItem.lastError ?? (inApplications ? nil : Self.needsApplications),
+                    detailColor: loginItem.lastError == nil && inApplications ? .dim : .warn,
                     Binding(get: { loginItem.isEnabled }, set: { loginItem.setEnabled($0) }), disabled: !inApplications)
             } else {
-                row("Launch at login", detail: "needs the app in /Applications") {
+                row("Launch at login", detail: Self.needsApplications, detailColor: .warn) {
                     FixLink(fix: .moveToApplications, setup: setup)
                 }
             }
-            section("Slack review asks")
-            Group {
-                field("Channel ID", detail: "in channel details › About", placeholder: "C0123456789", slackField(\.slackChannel))
-                field(
-                    "Bot token", detail: "optional · chat:write; else Claude's Slack MCP", placeholder: "xoxb-…",
-                    slackField(\.slackBotToken), secure: true)
-            }
-            .onSubmit(saveSlack)
-            if slackSaveFailed {
-                Text("could not update ~/.config/notchivity/config.json").font(.detail).foregroundStyle(Color.warn).padding(.top, 6)
+            row(
+                "Setup check", detail: setup.headline,
+                detailColor: setup.headlineNeedsLook ? .warn : .dim
+            ) {
+                link("show") { model.openChecklist() }
             }
             section("About")
-            row("Setup check", detail: setupSummary, detailColor: setup.blocking > 0 ? .warn : .dim) {
-                if setup.pinned {
-                    Text("on next hover").font(.detail).foregroundStyle(Color.dim)
-                } else {
-                    link("show on next hover") {
-                        setup.pinned = true
-                        Task { await setup.run() }
-                    }
-                }
+            row("Version") {
+                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev").font(.detail).foregroundStyle(Color.dim)
             }
-            row("Version") { Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev").foregroundStyle(Color.dim) }
             row("Quit Notchivity") {
                 link("quit") { NSApp.terminate(nil) }
             }
         }
     }
 
-    private var setupSummary: String {
-        if !setup.hasRun { return "not run yet" }
-        return setup.blocking == 0 ? "done" : "\(setup.blocking) to set up"
+    /// Typing saves after a pause, but a half-typed channel waits for Return, focus loss, a tab switch or close.
+    /// How an ask posts, from the Slack setup check, so the note matches what the next ask will do.
+    private var slackNote: (text: String, color: Color) {
+        let gesture = "then ⌘-click PRs, or right-click one"
+        guard let check = setup.checks.first(where: { $0.id == "slack" }) else { return (gesture, .dim) }
+        switch check.status {
+        case .warn: return (check.detail ?? gesture, .warn)
+        case .pass: return ("\((check.detail ?? "").replacing("set up · ", with: "")) · \(gesture)", .dim)
+        case .fail, .off: return (gesture, .dim)
+        }
     }
 
     private func slackField(_ key: WritableKeyPath<Config, String?>) -> Binding<String> {
@@ -297,23 +346,28 @@ struct SettingsView: View {
             set: {
                 slack[keyPath: key] = $0
                 slackDirty = true
+                slackDebounce?.cancel()
+                slackDebounce = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    if !Task.isCancelled { saveSlack(debounced: true) }
+                }
             })
     }
 
     /// Writes both Slack fields over the file as it is now. `slack` is re-read whenever the
     /// window comes forward, so a hand edit to config.json (README documents it) is not undone.
-    private func saveSlack() {
+    private func saveSlack(debounced: Bool = false) {
+        slackDebounce?.cancel()
         guard slackDirty else { return }
-        func trimmed(_ value: String?) -> String? {
-            let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return text.isEmpty ? nil : text
-        }
+        let channel = trimmed(slack.slackChannel).map(Config.channelID(from:))
+        if channel != trimmed(slack.slackChannel) { slack.slackChannel = channel }
+        let holdChannel = debounced && !(channel.map(Config.isChannelID) ?? false)
         do {
             var config = try Config.loadForUpdate()
-            config.slackChannel = trimmed(slack.slackChannel)
+            if !holdChannel { config.slackChannel = channel }
             config.slackBotToken = trimmed(slack.slackBotToken)
             try config.save()
-            slackDirty = false
+            slackDirty = holdChannel
             slackSaveFailed = false
         } catch {
             slackSaveFailed = true
@@ -321,11 +375,21 @@ struct SettingsView: View {
         model.reloadConfig()
     }
 
+    private func trimmed(_ value: String?) -> String? {
+        let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
+    }
+
     // MARK: PRs
+
+    /// A saved channel that is not an ID, so every ask would fail; not shown while one is being typed.
+    private var channelIsBad: Bool {
+        !slackDirty && trimmed(slack.slackChannel).map { !Config.isChannelID($0) } ?? false
+    }
 
     private var prs: some View {
         VStack(alignment: .leading, spacing: 0) {
-            row("Category order", detail: "drag to reorder, leftmost is listed first", rule: false) { EmptyView() }
+            row("Category order", detail: "drag, or ⌥← ⌥→ on a focused chip; leftmost is listed first", rule: false) { EmptyView() }
             CategoryOrderView(order: Binding(get: { settings.categoryOrder }, set: { settings.categoryOrder = $0 }))
             segmented(
                 "When the list is long", Binding(get: { settings.overflow }, set: { settings.overflow = $0 }),
@@ -333,6 +397,20 @@ struct SettingsView: View {
             segmented("Rows before overflow", $settings.rowsBeforeOverflow, options: [4, 6, 8, 10, 12].map { ($0, "\($0)") })
             toggle("Hide drafts", $settings.hideDrafts)
             toggle("Show age", $settings.showAge)
+            section("Ask for review in Slack")
+            Group {
+                field(
+                    "Channel ID", detail: channelIsBad ? "not a channel ID · copy it from channel details › About" : "in channel details › About",
+                    detailColor: channelIsBad ? .warn : .dim, placeholder: "C0123456789", slackField(\.slackChannel), focus: .channel)
+                field(
+                    "Bot token", detail: "optional · needs chat:write", placeholder: "xoxb-…",
+                    slackField(\.slackBotToken), secure: true, focus: .token)
+            }
+            .onSubmit { saveSlack() }
+            row(nil, detail: slackNote.text, detailColor: slackNote.color) { EmptyView() }
+            if slackSaveFailed {
+                Text("could not update ~/.config/notchivity/config.json").font(.detail).foregroundStyle(Color.warn).padding(.top, 6)
+            }
         }
     }
 
@@ -344,18 +422,27 @@ struct SettingsView: View {
                 link("configure…") { showingProxyConnection = true }
             }
             segmented("Refresh interval", $settings.usageInterval, options: [120.0, 180.0, 300.0, 600.0].map { ($0, "\(Int($0 / 60)) min") })
-            row("Notify when usage crosses", detail: "percentages, applies to every usage window", rule: false) { EmptyView() }
+            row("Notify when usage crosses", detail: "percent of every usage window, once per crossing", rule: false) { EmptyView() }
             thresholdChips($settings.thresholds, draft: $newThreshold)
             section("Spend")
-            field("Daily spend alert", detail: "whole dollars, empty for none", placeholder: "none", dollars($settings.dailySpendLimit), width: 60)
-            field("Weekly spend alert", detail: "the week starts Monday", placeholder: "none", dollars($settings.weeklySpendLimit), width: 60)
-            row("Alert at", detail: "percent of each limit, once per crossing", rule: false) { EmptyView() }
-            thresholdChips($settings.spendThresholds, draft: $newSpendThreshold)
+            field(
+                "Daily spend limit", detail: "whole dollars, empty for none", placeholder: "none", dollars($settings.dailySpendLimit),
+                width: Self.narrowField)
+            field(
+                "Weekly spend limit", detail: "whole dollars, empty for none · week starts Monday", placeholder: "none",
+                dollars($settings.weeklySpendLimit), width: Self.narrowField)
+            let noSpendLimit = settings.dailySpendLimit <= 0 && settings.weeklySpendLimit <= 0
+            row(
+                "Notify when spend crosses",
+                detail: noSpendLimit ? "set a limit above to use these" : "percent of each limit, once per crossing",
+                disabled: noSpendLimit, rule: false
+            ) { EmptyView() }
+            thresholdChips($settings.spendThresholds, draft: $newSpendThreshold, disabled: noSpendLimit)
             // Last, like "In the tab" on Displays, so the rows above do not read as part of it.
             if !model.accounts.isEmpty {
                 section("Names")
                 ForEach(model.accounts) { account in
-                    field(account.label, detail: nameDetail(account), placeholder: "rename", accountName(account.id), width: 160)
+                    field(account.label, detail: nameDetail(account), placeholder: "rename", accountName(account.id))
                 }
             }
         }
@@ -382,57 +469,56 @@ struct SettingsView: View {
             })
     }
 
-    /// Percent chips with an add field, for usage and spend alerts alike. A new value must be a
-    /// percentage in 1...100 not already listed.
-    private func thresholdChips(_ values: Binding<[Double]>, draft: Binding<String>) -> some View {
+    /// Percent chips with an "add %" chip that commits on Return or focus loss, for usage and spend alerts alike. A new
+    /// value must be a percentage in 1...100 not already listed. Disabled chips dim like a disabled row's title.
+    private func thresholdChips(_ values: Binding<[Double]>, draft: Binding<String>, disabled: Bool = false) -> some View {
         let pending = Double(draft.wrappedValue).flatMap { (1...100).contains($0) && !values.wrappedValue.contains($0) ? $0 : nil }
         func add() {
             guard let pending else { return }
             values.wrappedValue = (values.wrappedValue + [pending]).sorted()
             draft.wrappedValue = ""
         }
-        return HStack(spacing: 6) {
-            ForEach(values.wrappedValue, id: \.self) { value in
-                chip {
-                    Text("\(Int(value))%").font(.detail)
-                    Button {
-                        values.wrappedValue.removeAll { $0 == value }
-                    } label: {
-                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.dim)
+        let invalid = !draft.wrappedValue.isEmpty && pending == nil
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                ForEach(values.wrappedValue, id: \.self) { value in
+                    chip {
+                        Text("\(Int(value))%").font(.detail)
+                        Button {
+                            values.wrappedValue.removeAll { $0 == value }
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.dim)
+                                .frame(width: 18, height: 18).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -2)
+                        .accessibilityLabel("Remove \(Int(value)) percent")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(Int(value)) percent")
+                }
+                if values.wrappedValue.count < Self.maxThresholds {
+                    chip { ThresholdDraftField(draft: draft, add: add) }
                 }
             }
-            chip {
-                TextField("%", text: draft)
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .font(.detail)
-                    .frame(width: 34)
-                    .onChange(of: draft.wrappedValue) { _, text in draft.wrappedValue = String(text.filter(\.isNumber).prefix(3)) }
-                    .onSubmit(add)
-                    .accessibilityLabel("New threshold percent")
+            if invalid {
+                Text("1 to 100, not already listed").font(.detail).foregroundStyle(Color.warn)
             }
-            Button(action: add) {
-                Image(systemName: "plus").font(.system(size: 10, weight: .bold)).frame(width: 18, height: 18)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.stroke))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(pending == nil ? Color.dim : .white)
-            .disabled(pending == nil)
-            .accessibilityLabel("Add threshold")
         }
+        .foregroundStyle(disabled ? Color.dim : .white)
+        .disabled(disabled)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: ExpandedView.rowHeight, alignment: .leading)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.rule).frame(height: 1) }
     }
 
-    /// Whole dollars as text for a field; empty means no limit.
+    /// Whole dollars as text for a field; empty means no limit. Takes the integer part of what is
+    /// typed or pasted, so "$60.50" is 60, not 6050, and "1,200" is 1200.
     private func dollars(_ limit: Binding<Double>) -> Binding<String> {
         Binding(
             get: { limit.wrappedValue > 0 ? String(Int(limit.wrappedValue)) : "" },
-            set: { limit.wrappedValue = Double(String($0.filter(\.isNumber).prefix(5))) ?? 0 })
+            set: { text in
+                let whole = text.filter { !",_".contains($0) && !$0.isWhitespace }.drop { $0 == "$" }.prefix(while: \.isNumber).prefix(5)
+                limit.wrappedValue = Double(String(whole)) ?? 0
+            })
     }
 
     // MARK: Notifications
@@ -444,13 +530,35 @@ struct SettingsView: View {
                 "Peek duration", $settings.peekDuration, options: [2.0, 3.0, 5.0, 8.0].map { ($0, "\(Int($0)) s") },
                 disabled: !settings.peekEnabled)
             section("Notification Center")
-            // When unavailable, the reason rides on the first row rather than a subtitle under the heading.
-            ForEach(Event.Kind.configurable, id: \.self) { kind in
-                toggle(
-                    kind.title,
-                    detail: !Notifier.shared.available && kind == Event.Kind.configurable.first ? "needs the .app bundle from make-app.sh" : nil,
-                    Binding(get: { settings.notifies(kind) }, set: { settings.setNotifies(kind, $0) }),
-                    disabled: !Notifier.shared.available)
+            if !Notifier.shared.available {
+                row("Permission", detail: Self.needsApplications, detailColor: .warn) { EmptyView() }
+            } else if let fix = setup.notificationFix {
+                row("Permission", detail: setup.notificationDetail, detailColor: .warn) { FixLink(fix: fix, setup: setup) }
+            }
+            ForEach(NotificationGroup.allCases, id: \.self) { group in
+                Text(group.rawValue).font(.detail).foregroundStyle(Color.dim).padding(.top, 16).accessibilityAddTraits(.isHeader)
+                ForEach(Event.Kind.configurable.filter { NotificationGroup($0) == group }, id: \.self) { kind in
+                    toggle(
+                        kind.title,
+                        Binding(get: { settings.notifies(kind) }, set: { settings.setNotifies(kind, $0) }),
+                        disabled: !Notifier.shared.available || setup.notificationFix != nil)
+                }
+            }
+        }
+        .onAppear { setup.refreshNotificationStatus() }
+    }
+
+    /// The Notification Center switches by subject, so "Usage failing" is not the twelfth row of one list.
+    private enum NotificationGroup: String, CaseIterable {
+        case prs = "PRs", usage = "Usage and spend", faults = "Faults"
+
+        /// Nil for the kinds that only peek.
+        init?(_ kind: Event.Kind) {
+            switch kind {
+            case .ciFailed, .conflicts, .changesRequested, .newThreads, .approved, .ready, .merged: self = .prs
+            case .usageThreshold, .limitReset, .spendThreshold: self = .usage
+            case .fetchBroken, .usageBroken: self = .faults
+            case .welcome, .askResult: return nil
             }
         }
     }
@@ -465,15 +573,17 @@ struct SettingsView: View {
     private var displays: some View {
         VStack(alignment: .leading, spacing: 0) {
             segmented("Hover delay", detail: "before the panel expands", $settings.hoverDelayMs, options: [0, 120, 250, 500].map { ($0, "\($0) ms") })
+            let hotKeyTaken = settings.keyboardShortcut && model.hotKeyTaken
             toggle(
-                "Open with ⌃⌥N", detail: "from any app; the panel lists its keys while you use them",
-                $settings.keyboardShortcut)
+                "Open with ⌃⌥N",
+                detail: hotKeyTaken ? "taken by another app" : "from any app; the panel lists its keys while you use them",
+                detailColor: hotKeyTaken ? .warn : .dim, $settings.keyboardShortcut)
             toggle("Show on external displays too", detail: "screens without a notch get a black tab at the top centre", $settings.externalDisplays)
             section("In the tab")
-            toggle("Usage", detail: "usage % and underline for one account", $settings.collapsedUsage, disabled: !tabShown)
+            toggle("Usage", detail: "usage % and bar for one account", $settings.collapsedUsage, disabled: !tabShown)
             menu(
                 "Account", $settings.underlineAccount,
-                options: [("", "first listed")] + model.accounts.map { ($0.id, $0.displayLabel) },
+                options: [("", "most used")] + model.accounts.map { ($0.id, $0.displayLabel) },
                 disabled: !tabShown || !settings.collapsedUsage)
             segmented(
                 "PRs", Binding(get: { settings.indicator }, set: { settings.indicator = $0 }),
@@ -482,14 +592,38 @@ struct SettingsView: View {
     }
 }
 
+/// The "add %" field. Return, leaving the field, a tab switch or the window losing key adds a valid
+/// draft, so typed digits never sit there unsaved; an invalid one stays for its hint.
+private struct ThresholdDraftField: View {
+    @Binding var draft: String
+    let add: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("add %", text: $draft)
+            .textFieldStyle(.plain)
+            .font(.detail)
+            .frame(width: 40)
+            .focused($focused)
+            .onChange(of: draft) { _, text in draft = String(text.filter(\.isNumber).prefix(3)) }
+            .onChange(of: focused) { _, now in if !now { add() } }
+            .onSubmit(add)
+            .onDisappear(perform: add)
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in add() }
+            .accessibilityLabel("Add threshold percent")
+    }
+}
+
 /// Drag-to-reorder chips for the PR categories. One drag gesture on the whole row (a
 /// per-chip gesture dies when the reorder rebuilds the chip). Slot positions are derived
 /// from measured chip widths, so the target index never flickers while frames animate.
+/// A focused chip moves with ⌥← / ⌥→ and keeps its focus as it goes.
 struct CategoryOrderView: View {
     @Binding var order: [PRCategory]
     @State private var widths: [PRCategory: CGFloat] = [:]
     @State private var drag: (category: PRCategory, grabX: CGFloat)?
     @State private var pointerX: CGFloat = 0
+    @FocusState private var focused: PRCategory?
 
     private let spacing: CGFloat = 6
 
@@ -502,12 +636,20 @@ struct CategoryOrderView: View {
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(Color.black)
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(drag?.category == category ? Color(white: 0.5) : .stroke))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(drag?.category == category || focused == category ? Color(white: 0.5) : .stroke))
                 .background(GeometryReader { geo in Color.clear.preference(key: ChipWidths.self, value: [category: geo.size.width]) })
                 .offset(x: offset(for: category))
                 .zIndex(drag?.category == category ? 1 : 0)
                 .transaction { if drag?.category == category { $0.animation = nil } }
-                // Dragging is mouse-only; these give the same reorder to the context menu and VoiceOver.
+                .focusable()
+                .focused($focused, equals: category)
+                .focusEffectDisabled()
+                .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                    guard press.modifiers.contains(.option) else { return .ignored }
+                    move(category, by: press.key == .leftArrow ? -1 : 1)
+                    return .handled
+                }
+                // Dragging needs a pointer; these give the same reorder to the context menu and VoiceOver.
                 .contextMenu {
                     Button("Move Left") { move(category, by: -1) }.disabled(order.first == category)
                     Button("Move Right") { move(category, by: 1) }.disabled(order.last == category)

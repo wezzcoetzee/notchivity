@@ -5,6 +5,8 @@ public enum UsageError: Error, CustomStringConvertible, Equatable {
     case http(Int)
     case unreachable
     case unreadable
+    /// A disk-read source (Codex, Grok) that has not recorded a reading yet.
+    case noReading(UsageProvider)
     case other(String)
 
     /// The one mapping from a thrown error, shared by the poller and `--doctor`.
@@ -18,12 +20,14 @@ public enum UsageError: Error, CustomStringConvertible, Equatable {
 
     public var description: String {
         switch self {
-        case .keychain: return "keychain item not readable, click Always Allow in the macOS prompt"
-        case .http(401): return "token expired, open Claude Code to refresh it"
-        case .http(429): return "rate limited, close other usage trackers"
-        case .http(let status): return status >= 500 ? "usage service error, retrying" : "usage service error \(status)"
-        case .unreachable: return "usage endpoint unreachable"
+        case .keychain: return "keychain access not allowed · ask again and click Always Allow"
+        case .http(401): return "token expired · open Claude Code to refresh it"
+        case .http(429): return "refresh rate limited · close other usage trackers"
+        case .http(let status): return status >= 500 ? "usage service error · retrying" : "usage service error \(status)"
+        case .unreachable: return "usage service unreachable"
         case .unreadable: return "unreadable usage response"
+        case .noReading(.grok): return "no billing snapshot yet · open grok and run /usage"
+        case .noReading(let provider): return "no usage recorded yet · run \(provider.rawValue) once"
         case .other(let message): return message
         }
     }
@@ -43,19 +47,21 @@ public enum UsageError: Error, CustomStringConvertible, Equatable {
     /// setup, `--doctor` and the tooltip.
     public var short: String {
         switch self {
-        case .keychain: return "keychain not readable"
+        case .keychain: return "keychain access not allowed"
         case .http(401): return "token expired"
-        case .http(429): return "rate limited"
+        case .http(429): return "refresh rate limited"
         case .http: return "usage service error"
         case .unreachable: return "unreachable"
-        case .unreadable: return "unreadable usage response"
+        case .unreadable: return "unreadable"
+        case .noReading(.grok): return "no snapshot yet · run /usage"
+        case .noReading: return "no usage yet"
         case .other(let message): return message
         }
     }
 
     public var fix: SetupCheck.Fix? {
         switch self {
-        case .keychain: return .retry
+        case .keychain: return .askAgain
         case .http(401): return .openClaudeCode()
         case .unreachable: return .retry
         case .http(let status) where status >= 500: return .retry

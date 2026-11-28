@@ -39,6 +39,16 @@ private func pr(
         #expect(pr(ci: .pending, approvals: 1).flags.map(\.text) == ["CI running", "approved"])
     }
 
+    @Test func onlyAnUnreviewedDraftWithNothingRunningIsIdle() {
+        #expect(pr(draft: true).idleDraft)
+        #expect(pr(draft: true).category == .awaitingReview)
+        #expect(!pr(ci: .pending, draft: true).idleDraft)
+        #expect(!pr(ci: .failure, draft: true).idleDraft)
+        #expect(!pr(approvals: 1, draft: true).idleDraft)
+        #expect(!pr(draft: true, human: true).idleDraft)
+        #expect(!pr().idleDraft)
+    }
+
     @Test func decodesGraphQLAndFiltersBotReviews() throws {
         let json = """
             {"data":{"viewer":{"login":"me"},"search":{"nodes":[{"number":7,"title":"T","url":"https://github.com/o/r/pull/7",
@@ -115,5 +125,32 @@ private func pr(
         let old = [AccountUsage(id: "a", label: "idexx", sessionPct: 10, weeklyPct: 40)]
         let new = [AccountUsage(id: "a", label: "idexx", sessionPct: 95, weeklyPct: 40, failure: .http(401))]
         #expect(EventDiff.usage(old: old, new: new).isEmpty)
+    }
+
+    @Test func usageOutagesPeekOncePerAccountAndRearm() {
+        func read(_ failure: UsageError?) -> [AccountUsage] { [AccountUsage(id: "a", label: "idexx", sessionPct: 10, failure: failure)] }
+        var outages = UsageOutages()
+        #expect(outages.update(read(.unreachable)).isEmpty)
+        #expect(outages.update(read(.unreachable)).isEmpty)
+        let third = outages.update(read(.unreachable))
+        #expect(third.map(\.headline) == ["usage failing · idexx"])
+        #expect(third.first?.detail == UsageError.unreachable.short)
+        #expect(outages.update(read(.unreachable)).isEmpty)
+
+        #expect(outages.update(read(nil)).isEmpty)
+        #expect(outages.update(read(.http(401))).map(\.kind) == [.usageBroken])
+    }
+
+    @Test func firstReadAfterLaunchNeverRaisesUsageBroken() {
+        var outages = UsageOutages()
+        #expect(outages.update([AccountUsage(id: "a", label: "idexx", failure: .http(401))]).isEmpty)
+    }
+
+    @Test func repeatOpenOfTheSameURLIsIgnoredBriefly() {
+        var gate = RepeatOpenGate(window: 0.5)
+        let a = URL(string: "https://x/1")!, b = URL(string: "https://x/2")!
+        let opens: [(URL, TimeInterval)] = [(a, 0), (a, 0.3), (b, 0.35), (a, 0.4), (a, 0.95)]
+        let allowed = opens.map { gate.allows($0.0, at: Date(timeIntervalSince1970: $0.1)) }
+        #expect(allowed == [true, false, true, true, true])
     }
 }

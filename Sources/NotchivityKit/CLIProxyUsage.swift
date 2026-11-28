@@ -19,7 +19,20 @@ public struct CLIProxyUsageSource {
             components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
             let url = components.url
         else { throw UsageError.other("enter an HTTP or HTTPS CLI proxy base URL without credentials, query, or fragment") }
+        guard scheme == "https" || isLocal(host) else {
+            throw UsageError.other("use HTTPS for the CLI proxy; plain HTTP only works for localhost, an IP address, or a .local name")
+        }
         return url.appendingPathComponent("v8/management/usage-limits")
+    }
+
+    /// The hosts App Transport Security lets the bundled app reach over plain HTTP: loopback,
+    /// IP literals, `.local` names and unqualified names. Any other host is blocked outright, and
+    /// would carry the bearer token in clear text if it were not.
+    static func isLocal(_ host: String) -> Bool {
+        let host = host.lowercased()
+        let ipv4 = host.allSatisfy { $0.isNumber || $0 == "." }
+        let ipv6 = host.contains(":")
+        return host == "localhost" || host.hasSuffix(".local") || !host.contains(".") || ipv4 || ipv6
     }
 
     public func fetch(previous: [AccountUsage]) async -> [AccountUsage] {
@@ -33,11 +46,18 @@ public struct CLIProxyUsageSource {
             let (data, response) = try await session.data(for: request, delegate: NoRedirects())
             guard let response = response as? HTTPURLResponse else { throw UsageError.other("unreadable CLI proxy response") }
             guard response.statusCode == 200 else {
-                throw UsageError.other("CLI proxy HTTP \(response.statusCode)")
+                let status = response.statusCode
+                throw UsageError.other([401, 403].contains(status) ? "CLI proxy rejected the token" : "CLI proxy error \(status)")
             }
             return try readings(from: data, previous: previous)
         } catch {
-            let failure = error as? UsageError ?? .other("CLI proxy request failed")
+            let failure: UsageError =
+                switch error {
+                case let usage as UsageError: usage
+                case let url as URLError where url.code == .appTransportSecurityRequiresSecureConnection: .other("CLI proxy needs HTTPS")
+                case is URLError: .other("CLI proxy unreachable")
+                default: .other("CLI proxy request failed")
+                }
             let cached = previous.filter { $0.id.hasPrefix(accountPrefix) }
             if cached.isEmpty {
                 return [AccountUsage(id: accountPrefix + "connection", label: "CLI proxy", failure: failure)]

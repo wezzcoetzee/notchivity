@@ -93,8 +93,8 @@ private func spend(weekStart: Date, today: Int, todayCost: Double, weekCost: Dou
         let after = spend(weekStart: week, today: 3, todayCost: 46, weekCost: 206)
 
         let events = EventDiff.spend(old: before, new: after, dailyLimit: 60, weeklyLimit: 400)
-        #expect(events.map(\.headline) == ["spend at 76% today · $46.00 of $60"])
-        #expect(events.first?.detail == "week $206.00 of $400")
+        #expect(events.map(\.headline) == ["spend at 76% today · $46 of $60"])
+        #expect(events.first?.detail == "week $206 of $400")
         #expect(EventDiff.spend(old: after, new: after, dailyLimit: 60, weeklyLimit: 400).isEmpty)
         #expect(EventDiff.spend(old: before, new: after, dailyLimit: 0, weeklyLimit: 0).isEmpty)
     }
@@ -103,6 +103,23 @@ private func spend(weekStart: Date, today: Int, todayCost: Double, weekCost: Dou
         let week = Spend.weekStart(of: Date())
         let yesterday = spend(weekStart: week, today: 2, todayCost: 50, weekCost: 100)
         let today = spend(weekStart: week, today: 3, todayCost: 46, weekCost: 146)
-        #expect(EventDiff.spend(old: yesterday, new: today, dailyLimit: 60, weeklyLimit: 0).map(\.headline) == ["spend at 76% today · $46.00 of $60"])
+        #expect(EventDiff.spend(old: yesterday, new: today, dailyLimit: 60, weeklyLimit: 0).map(\.headline) == ["spend at 76% today · $46 of $60"])
+    }
+}
+
+@Suite struct SpendFormattingTests {
+    @Test func moneyGroupsWithCommasWhateverTheSystemLocale() {
+        #expect(Spend.money(48.2) == "$48.20")
+        #expect(Spend.money(1234.6) == "$1,235")
+        #expect(Spend.limit(1500) == "$1,500")
+    }
+
+    @Test func missingExecutableReadsAsNotInstalled() async {
+        do {
+            _ = try await Shell.run("/nonexistent/gh", [])
+            Issue.record("expected a throw")
+        } catch {
+            #expect(Shell.summary(error, fallback: "x") == Shell.notInstalled)
+        }
     }
 }

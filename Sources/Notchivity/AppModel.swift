@@ -14,7 +14,7 @@ final class AppModel: ObservableObject {
     /// This week's tokens at API list prices; nil until read, or when Claude Code has no logs.
     @Published private(set) var spend: Spend?
     @Published private(set) var peek: Event? {
-        didSet { if let peek, peek != oldValue { announce(peek.headline) } }
+        didSet { if let peek, peek != oldValue { announce([peek.headline, peek.detail].compactMap { $0 }.joined(separator: ", ")) } }
     }
     @Published private(set) var slackStatus: SlackStatus?
     /// "view all" toggled in the expanded PR list; reset when the panel collapses.
@@ -34,10 +34,12 @@ final class AppModel: ObservableObject {
     static let prInterval: TimeInterval = 60
 
     let setup = SetupModel()
+    /// Pins the setup checklist and opens its panel the keyboard way; set by the primary window controller.
+    var openChecklist: () -> Void = {}
     private let usageReader = UsageReader()
     private let prFetcher = PRFetcher()
     private let spendReader = SpendReader()
-    private var lastSpendAt: Date?
+    @Published private(set) var lastSpendAt: Date?
     private var spendRefreshing = false
     private let settings = Settings.shared
     private var peekQueue: [Event] = []
@@ -53,17 +55,26 @@ final class AppModel: ObservableObject {
         var failed = false
         var posting = false
         var fix: SetupCheck.Fix?
+        /// The underlying reason, shown on hover, when the summary had to be short.
+        var help: String?
+    }
+
+    /// Settings › PRs with the Slack channel field focused.
+    private func openSlackSettings() {
+        SettingsWindowController.shared.show(model: self, tab: .prs, focusSlack: true)
     }
 
     func start() {
         setup.usageProvider = { [weak self] in
             guard let self else { return [] }
-            if usageIsStale { await refreshUsage() }
+            if usageIsStale || setup.needsLocalUsage { await refreshUsage() }
             return accounts
         }
-        setup.openSettings = { [weak self] in
+        setup.openSettings = { [weak self] in self?.openSlackSettings() }
+        Notifier.shared.openChecklist = { [weak self] in self?.openChecklist() }
+        setup.openUsageSettings = { [weak self] in
             guard let self else { return }
-            SettingsWindowController.shared.show(model: self, tab: .general)
+            SettingsWindowController.shared.show(model: self, tab: .usage)
         }
         // A fix (open Claude Code, retry) earns a fresh round of quick retries to pick it up.
         setup.fixApplied = { [weak self] in self?.transientStreak = 0 }
@@ -104,10 +115,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// True while a manual refresh (R, Refresh Now) is still fetching, so the header can say so
+    /// instead of vouching with the old "updated Ns ago".
+    @Published private(set) var isRefreshing = false
+    private var manualRefreshes = 0 { didSet { isRefreshing = manualRefreshes > 0 } }
+
     func refreshAll() {
-        Task { await refreshUsage() }
-        Task { await refreshPRs() }
-        Task { await refreshSpend() }
+        manualRefreshes += 1
+        Task {
+            async let usage: Void = refreshUsage()
+            async let prs: Void = refreshPRs()
+            async let spend: Void = refreshSpend()
+            _ = await (usage, prs, spend)
+            manualRefreshes -= 1
+        }
     }
 
     /// Called when the panel opens. PRs refetch if more than a few seconds old; usage only
@@ -196,6 +217,7 @@ final class AppModel: ObservableObject {
 
     /// Per account, so one account reading fine cannot hide another's long-running rate limit.
     private var lastGoodUsageAt: [String: Date] = [:]
+    private var outages = UsageOutages()
 
     func refreshUsage() async {
         if let inflight = usageRefresh { return await inflight.value }
@@ -212,6 +234,7 @@ final class AppModel: ObservableObject {
         accounts = []
         lastUsageAt = nil
         lastGoodUsageAt = [:]
+        outages = UsageOutages()
         await refreshUsage()
         await setup.run()
     }
@@ -219,7 +242,8 @@ final class AppModel: ObservableObject {
     private func fetchUsage() async {
         let previous = accounts
         let fresh = await usageReader.fetch(previous: previous).map(named)
-        if !previous.isEmpty { dispatch(EventDiff.usage(old: previous, new: fresh, thresholds: settings.thresholds)) }
+        let changes = previous.isEmpty ? [] : EventDiff.usage(old: previous, new: fresh, thresholds: settings.thresholds)
+        dispatch(changes + outages.update(fresh))
         accounts = fresh
         lastUsageAt = Date()
         now = Date()
@@ -244,16 +268,15 @@ final class AppModel: ObservableObject {
             let hadData = lastPRsAt != nil
             me = login
             prs = fresh
-            selectedPRs.formIntersection(fresh.map(\.id))
+            pruneToCurrentPRs()
             prFailure = nil
             consecutivePRFailures = 0
             lastPRsAt = Date()
             now = Date()
             guard hadData else { return }
             dispatch(EventDiff.prs(old: previous, new: fresh))
-            for gone in EventDiff.departed(old: previous, new: fresh) where await prFetcher.wasMerged(gone) {
-                dispatch([EventDiff.merged(gone)])
-            }
+            let departed = EventDiff.departed(old: previous, new: fresh)
+            if !departed.isEmpty { Task { await reportMerged(departed) } }
         } catch {
             prFailure = error
             consecutivePRFailures += 1
@@ -263,25 +286,46 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Looks up every departed PR at once, outside the refresh so "refreshing…" never waits on
+    /// them, and raises "merged" for each as its answer arrives.
+    private func reportMerged(_ departed: [PullRequest]) async {
+        let fetcher = prFetcher
+        await withTaskGroup(of: PullRequest?.self) { group in
+            for pr in departed { group.addTask { await fetcher.wasMerged(pr) ? pr : nil } }
+            for await merged in group {
+                if let merged { dispatch([EventDiff.merged(merged)]) }
+            }
+        }
+    }
+
     /// An approval that makes a PR ready raises both events; "ready to merge" stands for both
     /// unless its notification is switched off, so the per-kind toggles still mean what they say.
     private func dispatch(_ events: [Event]) {
         let ready = Set(events.filter { $0.kind == .ready }.compactMap(\.url))
+        var notifying: [Event] = []
         for event in events {
             let covered = event.kind == .approved && event.url.map(ready.contains) == true
-            if settings.notifies(event.kind), !(covered && settings.notifies(.ready)) { Notifier.shared.post(event) }
-            if settings.peekEnabled, !covered { peekQueue.append(event) }
+            if settings.notifies(event.kind), !(covered && settings.notifies(.ready)) { notifying.append(event) }
+            // The open panel's rows already show a change, so only faults and results peek after it closes.
+            if settings.peekEnabled, !covered, !(panelOpen && event.kind.isShownInRows) { peekQueue.append(event) }
+        }
+        if notifying.count > 2 {
+            Notifier.shared.post(EventDiff.summary(notifying))
+        } else {
+            notifying.forEach(Notifier.shared.post)
         }
         showNextPeek()
     }
 
     /// The one peek that is not a change: the first time setup ever passes, say the notch is
-    /// live and how to open it, since a passing setup otherwise leaves it silent.
+    /// live and how to open it, since a passing setup otherwise leaves it silent. Optional
+    /// checks still off are named, and a click on the peek opens the checklist.
     private func announceReady() {
         guard !UserDefaults.standard.bool(forKey: "announcedReady") else { return }
         UserDefaults.standard.set(true, forKey: "announcedReady")
-        let how = settings.keyboardShortcut ? "hover the notch or ⌃⌥N" : "hover the notch"
-        peekQueue.append(Event(kind: .welcome, headline: "ready · \(how)", tone: .info))
+        let how = settings.keyboardShortcut && !hotKeyTaken ? "hover the notch or ⌃⌥N" : "hover the notch"
+        let detail = setup.optionalOffSummary.map { "\($0) · click for setup" }
+        peekQueue.append(Event(kind: .welcome, headline: "ready · \(how)", detail: detail, tone: .info))
         showNextPeek()
     }
 
@@ -323,8 +367,7 @@ final class AppModel: ObservableObject {
     /// Screenshot aid for `NOTCHIVITY_STATE=peek`.
     func showSamplePeek() {
         peek = Event(
-            kind: .ready, headline: "vello-pet-owner-profile#666 ready to merge",
-            detail: "feat: pet owner profile photos", tone: .good)
+            kind: .ready, headline: "ready to merge · notchivity#42", detail: "feat: sample pull request", tone: .good)
     }
 
     /// Fills the model with fixed sample data for `--screenshots`, bypassing every fetch.
@@ -346,7 +389,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Screenshot aid: the first-hover gesture line, without spending the real count.
-    func loadDemoGestureHint() { gestureHint = true }
+    func loadDemoGestureHint() { taughtGestures = unlearnedGestures }
 
     /// Screenshot aid: a login other than the sample one, for long-text states.
     func loadDemoLogin(_ login: String) { me = login }
@@ -354,6 +397,12 @@ final class AppModel: ObservableObject {
     /// Screenshot aid: the transient Slack line under the dashboard.
     func loadDemoStatus(slack: String, failed: Bool = false, fix: SetupCheck.Fix? = nil) {
         slackStatus = SlackStatus(text: slack, failed: failed, fix: fix)
+    }
+
+    /// Selection and highlight only ever point at PRs that still exist.
+    private func pruneToCurrentPRs() {
+        selectedPRs.formIntersection(prs.map(\.id))
+        if let focusedPR, !prs.contains(where: { $0.id == focusedPR }) { self.focusedPR = nil }
     }
 
     func toggleSelection(_ pr: PullRequest) {
@@ -383,18 +432,32 @@ final class AppModel: ObservableObject {
         focusedPR = nil
         scrollTarget = nil
         focusFromKeyboard = false
-        gestureHint = false
+        taughtGestures = []
         panelOpen = false
+        endKeyboardSession()
+        if let cancelled = pendingAsk {
+            undoAsk()
+            let what = cancelled.count == 1 ? cancelled[0].shortRef : plural(cancelled.count, "PR")
+            dispatch([Event(kind: .askResult, headline: "ask for review cancelled", detail: what, tone: .dim)])
+        }
+        setup.panelExpanded = false
+        setup.panelClosed()
         clearSelection()
     }
 
     // MARK: - Keyboard
 
+    /// Where the pointer rested at the last arrow key. A list that scrolls under it re-fires
+    /// hover-enter, which must not take focus back until the pointer has actually moved.
+    private var pointerAtLastKey = NSEvent.mouseLocation
+
     func hoverFocus(_ pr: PullRequest, _ inside: Bool) {
         if inside {
+            let here = NSEvent.mouseLocation
+            if focusFromKeyboard, hypot(here.x - pointerAtLastKey.x, here.y - pointerAtLastKey.y) <= 3 { return }
             focusedPR = pr.id
             focusFromKeyboard = false
-        } else if focusedPR == pr.id {
+        } else if focusedPR == pr.id, !focusFromKeyboard {
             focusedPR = nil
         }
     }
@@ -403,11 +466,20 @@ final class AppModel: ObservableObject {
     func moveFocus(by step: Int) {
         let ids = orderedPRs.map(\.id)
         guard !ids.isEmpty else { return }
-        let next = focusedPR.flatMap(ids.firstIndex(of:)).map { min(max($0 + step, 0), ids.count - 1) } ?? 0
-        if settings.overflow == .viewAll, next >= settings.rowsBeforeOverflow { showAllPRs = true }
-        focusedPR = ids[next]
-        scrollTarget = ids[next]
+        // With nothing focused a forward step starts before the first row and a backward one after the last.
+        let from = focusedPR.flatMap(ids.firstIndex(of:)) ?? (step > 0 ? -1 : ids.count)
+        announce(focusRow(min(max(from + step, 0), ids.count - 1)))
+    }
+
+    /// Highlights the row at `index` with the keyboard edge and returns what VoiceOver says for it.
+    @discardableResult private func focusRow(_ index: Int) -> String {
+        let prs = orderedPRs
+        if settings.overflow == .viewAll, index >= settings.rowsBeforeOverflow { showAllPRs = true }
+        focusedPR = prs[index].id
+        scrollTarget = prs[index].id
         focusFromKeyboard = true
+        pointerAtLastKey = NSEvent.mouseLocation
+        return [prs[index].title, prs[index].flags.first?.text, "\(index + 1) of \(prs.count)"].compactMap { $0 }.joined(separator: ", ")
     }
 
     private var focused: PullRequest? { orderedPRs.first { $0.id == focusedPR } }
@@ -415,11 +487,23 @@ final class AppModel: ObservableObject {
     /// Opens the PR in the background, so the browser does not take focus and the panel stays
     /// up for the next one.
     func openFocused() {
-        guard let pr = focused else { return }
+        if let pr = focused { open(pr, activating: false) }
+    }
+
+    /// Opens the PR the header's worst item names, whatever its tone, and brings the browser
+    /// forward like a row click; usage and spend have nothing to open.
+    func openWorst() {
+        if let url = worstItem?.url, let pr = orderedPRs.first(where: { $0.url == url }) { open(pr, activating: true) }
+    }
+
+    /// Shared by the rows, the header and the keyboard, so a double-click or a repeated key opens a PR once.
+    static var openGate = RepeatOpenGate()
+
+    private func open(_ pr: PullRequest, activating: Bool) {
+        guard Self.openGate.allows(pr.url) else { return }
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
+        configuration.activates = activating
         NSWorkspace.shared.open(pr.url, configuration: configuration)
-        // The browser stays behind, so say it worked.
         flash("opened \(pr.shortRef)")
     }
 
@@ -444,6 +528,7 @@ final class AppModel: ObservableObject {
     /// A keyboard ask waiting out its undo window.
     @Published private(set) var pendingAsk: [PullRequest]?
     private var pendingAskTask: Task<Void, Never>?
+    var pendingAskActive: Bool { pendingAsk != nil }
 
     /// Cancels a keyboard ask still in its undo window. False when there was none.
     @discardableResult func undoAsk() -> Bool {
@@ -454,8 +539,9 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// "v": "view all" or "show less", whichever the list offers.
+    /// "v": "view all" or "show less", whichever the list offers; a scrolling list has neither.
     func toggleViewAll() {
+        guard settings.overflow == .viewAll else { return }
         if showAllPRs { showLess() } else if orderedPRs.count > settings.rowsBeforeOverflow { showAllPRs = true }
     }
 
@@ -463,8 +549,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var notice: String?
     private var noticeClear: Task<Void, Never>?
 
+    /// A key the panel refuses, shown in the header as well as spoken.
+    func refuse(_ text: String) { flash(text) }
+
     private func flash(_ text: String) {
         notice = text
+        announce(text)
         noticeClear?.cancel()
         noticeClear = Task {
             try? await Task.sleep(for: .seconds(2))
@@ -486,29 +576,56 @@ final class AppModel: ObservableObject {
 
     /// One ask at a time, so a double click cannot post twice.
     private func askForReview(_ batch: [PullRequest]) {
-        guard let first = batch.first, slackStatus?.posting != true else { return }
+        guard let first = batch.first, slackStatus?.posting != true, !pendingAskActive else { return }
         let what = batch.count == 1 ? first.shortRef : plural(batch.count, "PR")
         slackStatusClear?.cancel()
-        slackStatus = SlackStatus(text: "posting \(what) to Slack…", posting: true)
+        slackStatus = SlackStatus(text: "asking for review of \(what)…", posting: true)
         let session = panelSession
-        Task {
+        askTask = Task {
             do {
                 let outcome = try await SlackNudger().askForReview(batch)
-                showSlackStatus(SlackStatus(text: outcome == .nudged ? "reminded \(what) in its thread" : "posted \(what) to Slack"))
+                let headline = outcome == .nudged ? "asked again for review" : "asked for review"
+                showSlackStatus(SlackStatus(text: "\(headline) of \(what)"))
                 selectedPRs.subtract(batch.map(\.id))
+                if session != panelSession {
+                    let detail = batch.count > 3 ? plural(batch.count, "PR") : batch.map(\.shortRef).joined(separator: " · ")
+                    dispatch([Event(kind: .askResult, headline: headline, detail: detail, tone: .dim)])
+                }
             } catch {
+                if Task.isCancelled { return }
                 // Selected, so the selection line under the failure is the retry, even for a
-                // single ask from the context menu.
-                // Only while the panel that asked is still open; a closed one was reset on purpose.
+                // single ask from the context menu. After the panel closed the failure is also a peek,
+                // and the line and selection wait for the next open.
                 let open = session == panelSession
-                if open { selectedPRs.formUnion(batch.map(\.id)) }
-                showSlackStatus(
-                    SlackStatus(text: SlackNudger.failureSummary(error), failed: true, fix: SlackNudger.failureFix(error)), persist: open)
+                let summary = SlackNudger.failureSummary(error)
+                selectedPRs.formUnion(batch.map(\.id))
+                pruneToCurrentPRs()
+                let status = SlackStatus(
+                    text: summary, failed: true, fix: SlackNudger.failureFix(error),
+                    help: SlackNudger.failureReason(error))
+                showSlackStatus(status, persist: true)
+                if !open { dispatch([Event(kind: .askResult, headline: "ask for review failed", detail: summary, tone: .warn)]) }
             }
         }
     }
 
-    /// Fades after a few seconds unless `persist`: a failure stays until a retry, "clear" or collapse.
+    private var askTask: Task<Void, Never>?
+
+    /// A Slack ask is on its way out and can still be stopped; its `claude -p` route runs for minutes.
+    var askCancellable: Bool { slackStatus?.posting == true }
+
+    /// Stops the posting ask, ending its child process. The selection stays for another try.
+    func cancelAsk() {
+        guard askCancellable else { return }
+        askTask?.cancel()
+        slackStatusClear?.cancel()
+        slackStatus = nil
+        // Either route may already have posted, so a retry could repeat it.
+        let channel = Config.load().slackChannel
+        showSlackStatus(SlackStatus(text: "ask cancelled · may have posted", fix: channel.map(SetupCheck.Fix.openSlackChannel)))
+    }
+
+    /// Fades after a few seconds unless `persist`: a failure stays until a retry, "clear" or the next close.
     private func showSlackStatus(_ status: SlackStatus, persist: Bool = false) {
         slackStatus = status
         announce(status.text)
@@ -528,22 +645,27 @@ final class AppModel: ObservableObject {
     var prError: String? { prFailure.map { Shell.summary($0, fallback: "PR fetch failed") } }
 
     /// The window an account leads with in the panel and the collapsed tab: the first (session)
-    /// unless another has reached amber and is fuller, since that is the limit about to bite.
+    /// unless another has reached amber and is at least as full (the longer window wins a tie),
+    /// since that is the limit about to bite.
     func leadWindow(_ account: AccountUsage) -> AccountUsage.Window {
         let windows = account.windows
         let first = displayPct(account, windows[0]) ?? 0
-        return windows.dropFirst().first { (displayPct(account, $0) ?? 0) >= 75 && (displayPct(account, $0) ?? 0) > first } ?? windows[0]
+        return windows.dropFirst().first { (displayPct(account, $0) ?? 0) >= 75 && (displayPct(account, $0) ?? 0) >= first } ?? windows[0]
     }
 
-    /// The usage column's order: 90% or more first, then 75% or more, then failed readings,
-    /// then the rest as discovered, so the account about to bite is on top. The collapsed tab
-    /// and Settings keep discovery order.
+    /// The usage column's order: 90% or more first (fullest on top), then 75% or more, then
+    /// failed readings, then the rest as discovered, so the account about to bite is on top.
+    /// The collapsed tab and Settings keep discovery order.
     var panelAccounts: [AccountUsage] {
-        func rank(_ account: AccountUsage) -> Int {
+        func key(_ account: AccountUsage) -> (Int, Double) {
             let pct = displayPct(account, leadWindow(account)) ?? 0
-            return pct >= 90 ? 0 : pct >= 75 ? 1 : usageWarning(account) != nil ? 2 : 3
+            if pct >= 90 { return (0, -pct) }
+            return (pct >= 75 ? 1 : usageWarning(account) != nil ? 2 : 3, 0)
         }
-        return accounts.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+        return accounts.enumerated().sorted {
+            let (a, b) = (key($0.element), key($1.element))
+            return (a.0, a.1, $0.offset) < (b.0, b.1, $1.offset)
+        }.map(\.element)
     }
 
     /// "2 of 2" when several accounts share a name, so identical rows can be told apart.
@@ -555,16 +677,21 @@ final class AppModel: ObservableObject {
 
     var prFix: SetupCheck.Fix? {
         guard let prError else { return nil }
-        return prError == Shell.signedOut ? .copy("gh auth login") : .retry
+        return .github(summary: prError)
     }
 
     /// The ways in that a hover never shows. Each is taught on hover opens until it is first
-    /// used, then never again; `gestureHintOpens` caps the teaching for gestures never used.
+    /// used, then never again; `gestureHintOpens` caps the teaching of each gesture separately,
+    /// so one that becomes available late (⌘-click, once Slack is set up) still gets its opens.
     enum Gesture: String, CaseIterable { case cmdClick, rightClick, keyboard }
     static let gestureHintOpens = 20
-    @Published private(set) var gestureHint = false
+    @Published private(set) var taughtGestures: [Gesture] = []
+    /// ⌃⌥N could not be registered because another app holds it; set by the window controller.
+    @Published var hotKeyTaken = false
 
     func noteGesture(_ gesture: Gesture) { UserDefaults.standard.set(true, forKey: "usedGesture.\(gesture.rawValue)") }
+
+    private func hintOpensKey(_ gesture: Gesture) -> String { "gestureHintOpens.\(gesture.rawValue)" }
 
     /// The gestures still worth teaching: unused, and available (cmd-click needs Slack, the
     /// shortcut needs the setting).
@@ -573,7 +700,7 @@ final class AppModel: ObservableObject {
             guard !UserDefaults.standard.bool(forKey: "usedGesture.\(gesture.rawValue)") else { return false }
             switch gesture {
             case .cmdClick: return slackConfigured
-            case .keyboard: return settings.keyboardShortcut
+            case .keyboard: return settings.keyboardShortcut && !hotKeyTaken
             case .rightClick: return true
             }
         }
@@ -582,33 +709,73 @@ final class AppModel: ObservableObject {
     /// Whether the expanded panel is up, so fault changes are announced only while it is.
     private var panelOpen = false
 
-    func panelOpened(byKeyboard: Bool) {
-        panelOpen = true
-        if byKeyboard { noteGesture(.keyboard) }
-        let shown = UserDefaults.standard.integer(forKey: "gestureHintOpens")
-        gestureHint = !byKeyboard && shown < Self.gestureHintOpens && !unlearnedGestures.isEmpty
-        if gestureHint { UserDefaults.standard.set(shown + 1, forKey: "gestureHintOpens") }
+    /// The panel was opened with the keyboard and has not closed since, so the key legend shows.
+    @Published private(set) var keyboardSession = false
+
+    /// The keyboard went elsewhere (a row click activated the browser): the legend and the
+    /// keyboard's row highlight go with it.
+    func endKeyboardSession() {
+        keyboardSession = false
+        if focusFromKeyboard { focusedPR = nil }
+        focusFromKeyboard = false
     }
 
-    /// The worst thing right now, for the header's left slot: a failing PR, then usage at 90% or
-    /// more, then a PR needing action. Nil when calm, and the slot is then empty.
-    var worstItem: (text: String, tone: Tone)? {
-        if let pr = orderedPRs.first(where: { $0.category == .failing }), let flag = pr.flags.first {
-            return ("\(flag.text) · \(pr.shortRef)", .bad)
-        }
-        for account in accounts {
+    func panelOpened(byKeyboard: Bool) {
+        panelOpen = true
+        setup.panelExpanded = true
+        now = Date()
+        keyboardSession = byKeyboard
+        if byKeyboard { noteGesture(.keyboard) }
+        let defaults = UserDefaults.standard
+        let teaching = byKeyboard ? [] : unlearnedGestures.filter { defaults.integer(forKey: hintOpensKey($0)) < Self.gestureHintOpens }
+        taughtGestures = teaching
+        for gesture in teaching { defaults.set(defaults.integer(forKey: hintOpensKey(gesture)) + 1, forKey: hintOpensKey(gesture)) }
+    }
+
+    /// The PR behind `worstItem`, when it is one.
+    private var worstPR: PullRequest? {
+        orderedPRs.first { $0.category == .failing && $0.flags.first != nil }
+    }
+
+    /// The worst thing right now, for the header's left slot: usage at 100% (work has stopped),
+    /// a failing PR, the fullest usage at 90% or more, spend at 90% of a limit, then a PR
+    /// needing action, then the fullest usage at 75% or more. Nil when calm, and the slot is then empty. `url` is the PR to open; nil
+    /// for usage and spend.
+    var worstItem: (text: String, tone: Tone, url: URL?)? {
+        let fullest = panelAccounts.compactMap { account -> (text: String, pct: Double)? in
             let window = leadWindow(account)
-            if let pct = displayPct(account, window), pct >= 90 {
-                return ("\(window.rawValue) at \(Int(pct))% · \(account.displayLabel)", .bad)
-            }
+            return displayPct(account, window).map { ("\(window.label) at \(Int($0))% · \(account.displayLabel)", $0) }
+        }.max { $0.pct < $1.pct }
+        let usage = fullest.flatMap { $0.pct >= 90 ? ($0.text, Tone.bad, nil as URL?) : nil }
+        if let usage, fullest?.pct ?? 0 >= 100 { return usage }
+        if let pr = worstPR, let flag = pr.flags.first {
+            return ("\(flag.text) · \(pr.shortRef)", .bad, pr.url)
+        }
+        if let usage { return usage }
+        if let spend {
+            let periods = [("today", spend.todayCost, settings.dailySpendLimit), ("this week", spend.weekCost, settings.weeklySpendLimit)]
+            let pcts = periods.filter { $0.2 > 0 }.map { ($0.0, $0.1 / $0.2 * 100) }.filter { $0.1 >= 90 }
+            if let worst = pcts.max(by: { $0.1 < $1.1 }) { return ("spend at \(Int(worst.1))% \(worst.0)", .bad, nil) }
         }
         if let pr = orderedPRs.first(where: { $0.category == .needsAction }), let flag = pr.flags.first {
-            return ("\(flag.text) · \(pr.shortRef)", .warn)
+            return ("\(flag.text) · \(pr.shortRef)", .warn, pr.url)
         }
+        if let fullest, fullest.pct >= 75 { return (fullest.text, .warn, nil) }
         return nil
     }
 
-    /// "f": the fix for the first fault, the same one its inline link offers.
+    /// The header's direct fix link, and what "f" applies: only with one fault, since "2 issues"
+    /// has no single fix and "f" opens the checklist instead.
+    var headerFix: SetupCheck.Fix? { faultCount == 1 ? firstFix : nil }
+
+    /// What "f" applies: the failed ask's fix (the status line's link), else the header's.
+    var keyFix: SetupCheck.Fix? { slackStatus?.fix ?? headerFix }
+
+    func applyKeyFix() {
+        if let fix = keyFix { applyFix(fix) } else if hasFault { setup.pin(focusFirst: true) }
+    }
+
+    /// The first fault's fix, the same one its inline link offers.
     var firstFix: SetupCheck.Fix? {
         prFix ?? accounts.first { usageWarning($0) != nil && $0.fix != nil }?.fix
     }
@@ -626,15 +793,46 @@ final class AppModel: ObservableObject {
             ),
         ]
         if slackConfigured {
-            items += [
-                nil, ("Ask for Review in Slack", { [weak self] in self?.askForReview(pr) }),
-                (selectedPRs.contains(pr.id) ? "Remove from Slack Ask" : "Select for Slack Ask", { [weak self] in self?.toggleSelection(pr) }),
-            ]
+            items.append(nil)
+            if !pendingAskActive, slackStatus?.posting != true { items.append(("Ask for Review in Slack", { [weak self] in self?.askForReview(pr) })) }
+            items.append(
+                (selectedPRs.contains(pr.id) ? "Deselect" : "Select to Ask for Review", { [weak self] in self?.toggleSelection(pr) }))
+        } else {
+            items.append(nil)
+            items.append(("Set Up Ask for Review…", { [weak self] in self?.openSlackSettings() }))
         }
         return items
     }
 
     var focusedMenu: [(title: String, action: () -> Void)?]? { focused.map(menu(for:)) }
+
+    /// What the notch shows right now in words: the checklist's headline while it is up, else the
+    /// worst item and the fault, and "all clear" only when neither shows. The collapsed tab's label
+    /// and the keyboard-open announcement both say this.
+    var spokenState: String {
+        if setup.visible { return setup.headline }
+        let parts = [worstItem?.text, faultSpoken].compactMap { $0 }
+        return parts.isEmpty ? "all clear" : parts.joined(separator: ", ")
+    }
+
+    /// Said when ⌃⌥N opens the panel, since nothing on screen moves VoiceOver there: one
+    /// announcement with the state, the PR count and the row the opening focus lands on, which is
+    /// the PR the header names, else the first; with the checklist up it is the checklist's row.
+    func announceKeyboardOpen() {
+        var parts = [spokenState]
+        if setup.visible {
+            // The checklist speaks its row as it takes focus; the combined line below follows it.
+            setup.moveFocus(by: 0)
+            parts += setup.visibleRows.first { $0.id == setup.focusedCheck }.map { [$0.spokenSummary] } ?? []
+        } else {
+            parts.append(plural(orderedPRs.count, "PR"))
+            if !orderedPRs.isEmpty {
+                let worst = worstItem?.url.flatMap { url in orderedPRs.firstIndex { $0.url == url } }
+                parts.append(focusRow(worst ?? 0))
+            }
+        }
+        announce(parts.joined(separator: ", "))
+    }
 
     /// Speaks a change VoiceOver would otherwise miss: a peek, a pending ask, its result, a fault.
     func announce(_ text: String) {
@@ -652,14 +850,45 @@ final class AppModel: ObservableObject {
         guard faults != announcedFaults else { return }
         announcedFaults = faults
         guard panelOpen else { return }
-        announce(faults.map { $0 + (firstFix == nil ? "" : ", f to fix") } ?? "all clear")
+        announce(faultSpoken ?? "all clear")
     }
 
-    /// The header's fault text, one per failing source: the fault itself when there is just one
-    /// ("token expired"), so "fix" says what it fixes, else a count ("2 issues"). Their fixes live
+    private var faultSpoken: String? { faultSummary.map { $0 + ", f to fix" } }
+
+    /// Faults that share a cause count once: when two or more sources fail and all are unreachable
+    /// the one fault is "offline"; a lone fault keeps its own text. A usage fault names its
+    /// account (`subject`), which the bare reason would not.
+    private var faults: [(subject: String?, reason: String)] {
+        let pr = prError.map { (fault: (subject: String?, reason: String)(nil, $0), offline: $0 == Shell.offline) }
+        let usage = accounts.compactMap { account in
+            usageWarning(account).map {
+                (fault: (subject: Optional(account.displayLabel), reason: $0), offline: account.failure == .unreachable)
+            }
+        }
+        let all = [pr].compactMap { $0 } + usage
+        return all.count > 1 && all.allSatisfy(\.offline) ? [(nil, "offline")] : all.map(\.fault)
+    }
+
+    private var faultTexts: [String] { faults.map { [$0.subject, $0.reason].compactMap { $0 }.joined(separator: " ") } }
+
+    /// The one fault split for the header, which truncates the subject and never the reason; nil
+    /// unless exactly one source is failing.
+    var loneFault: (subject: String?, reason: String)? { faults.count == 1 ? faults[0] : nil }
+
+    /// How many sources are failing right now.
+    var faultCount: Int { faultTexts.count }
+    var hasFault: Bool { faultCount > 0 }
+
+    /// Applies a fix and says what it did ("copied") in the header, as a click's inline link would.
+    func applyFix(_ fix: SetupCheck.Fix) {
+        if let feedback = setup.apply(fix) { flash(feedback) }
+    }
+
+    /// The header's fault text, one per distinct fault: the fault itself when there is just one
+    /// ("Work token expired"), so "fix" says what it fixes, else a count ("2 issues"). Their fixes live
     /// in the setup checklist that "fix" opens.
     var faultSummary: String? {
-        let faults = [prError].compactMap { $0 } + accounts.compactMap(usageWarning)
+        let faults = faultTexts
         switch faults.count {
         case 0: return nil
         case 1: return faults[0]
@@ -668,8 +897,10 @@ final class AppModel: ObservableObject {
     }
 
     /// How old a disk-read reading is, for sources that only move when their tool runs.
-    /// Nil while it is recent enough that saying so would be noise.
+    /// "period ended" when its allowance period has rolled over unread. Nil while it is recent
+    /// enough that saying so would be noise.
     func staleness(_ account: AccountUsage) -> String? {
+        if account.periodEnded { return "period ended" }
         guard let observedAt = account.observedAt else { return nil }
         let date = Date(timeIntervalSince1970: observedAt)
         guard now.timeIntervalSince(date) > 15 * 60 else { return nil }
@@ -686,8 +917,10 @@ final class AppModel: ObservableObject {
         return named
     }
 
+    /// The tab's account: the one picked in Settings, else the most used, the first discovered on a tie.
     var underlineAccount: AccountUsage? {
-        accounts.first { $0.id == settings.underlineAccount } ?? primary
+        accounts.first { $0.id == settings.underlineAccount }
+            ?? accounts.max { (displayPct($0, leadWindow($0)) ?? -1) < (displayPct($1, leadWindow($1)) ?? -1) }
     }
 
     var orderedPRs: [PullRequest] {
@@ -724,8 +957,10 @@ final class AppModel: ObservableObject {
         guard date > now else { return "now" }
         let ahead = date.timeIntervalSince(now)
         let formatter = DateFormatter()
-        // A bare time only for today; tomorrow 08:36 would read as a time already past.
-        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : ahead < 6 * 86_400 ? "EEE HH:mm" : "d MMM"
+        // A bare time only for today; tomorrow 08:36 would read as a time already past. The
+        // template follows the system's 12/24-hour setting.
+        formatter.setLocalizedDateFormatFromTemplate(
+            Calendar.current.isDateInToday(date) ? "jm" : ahead < 6 * 86_400 ? "EEEjm" : "dMMM")
         return formatter.string(from: date)
     }
 

@@ -92,9 +92,13 @@ private let proxyPayload = #"""
                 == "https://proxy.example.com/subpath/v8/management/usage-limits")
         for url in [
             "", "proxy.example.com", "file:///tmp/config", "https://user:secret@proxy.example.com", "https://proxy.example.com?token=secret",
-            "https://proxy.example.com#fragment",
+            "https://proxy.example.com#fragment", "http://proxy.example.com", "http://proxy.tailnet.ts.net:8317",
         ] {
             #expect(throws: UsageError.self) { try CLIProxyUsageSource.endpoint(for: url) }
+        }
+        // App Transport Security still allows plain HTTP to these.
+        for url in ["http://localhost:8317", "http://127.0.0.1:8317", "http://192.168.1.20", "http://[::1]:8317", "http://proxy.local", "http://proxy"] {
+            #expect(throws: Never.self) { try CLIProxyUsageSource.endpoint(for: url) }
         }
     }
 
@@ -146,7 +150,7 @@ private let proxyPayload = #"""
 
     @Test func refusesRedirectsInsteadOfForwardingTheToken() async {
         let readings = await source(path: "redirect").fetch(previous: [])
-        #expect(readings.first?.error == "CLI proxy HTTP 302")
+        #expect(readings.first?.error == "CLI proxy error 302")
     }
 
     @Test func requestFailuresPreserveOnlyThisProxysAccounts() async throws {
