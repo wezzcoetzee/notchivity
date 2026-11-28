@@ -8,7 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model = AppModel()
         notch = NotchPanels(model: model)
-        Notifier.shared.requestAuthorization()
+        Notifier.shared.start()
         model.start()
         notch.show()
         installMainMenu()
@@ -17,8 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.notch.relayout() }
+            Task { @MainActor in self?.notch.rebuildIfNeeded() }
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        notch?.updateHotKey()
     }
 
     /// Only exists so Cmd-, Cmd-Q, Cmd-W and the standard edit shortcuts (paste, undo…) work

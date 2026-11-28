@@ -6,7 +6,8 @@ struct CLIProxyConnectionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var url = Config.load().cliProxyURL ?? ""
     @State private var token = ""
-    @State private var tokenLoaded = false
+    /// Save waits for the Keychain read so the field holds the stored token first; a failed read still enables it.
+    @State private var loadAttempted = false
     @State private var error: String?
 
     var body: some View {
@@ -23,7 +24,7 @@ struct CLIProxyConnectionView: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(!tokenLoaded)
+                Button("Save", action: save).keyboardShortcut(.defaultAction).disabled(!loadAttempted)
             }
         }
         .padding(20)
@@ -33,10 +34,10 @@ struct CLIProxyConnectionView: View {
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .task {
-            do {
-                token = try CLIProxyToken.load()
-                tokenLoaded = true
-            } catch { self.error = (error as? UsageError)?.description ?? "could not read the CLI proxy token" }
+            defer { loadAttempted = true }
+            do { token = try CLIProxyToken.load() } catch {
+                self.error = (error as? UsageError)?.description ?? "could not read the CLI proxy token"
+            }
         }
     }
 
@@ -44,7 +45,7 @@ struct CLIProxyConnectionView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
             field()
-                .textFieldStyle(.plain).font(.body).padding(8)
+                .textFieldStyle(.plain).font(.body).multilineTextAlignment(.trailing).padding(8)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.stroke))
                 .accessibilityLabel(title)
         }
@@ -60,7 +61,7 @@ struct CLIProxyConnectionView: View {
             }
             var config = try Config.loadForUpdate()
             config.cliProxyURL = trimmedURL.isEmpty ? nil : trimmedURL
-            let previousToken = try CLIProxyToken.load()
+            let previousToken = (try? CLIProxyToken.load()) ?? ""
             try CLIProxyToken.save(trimmedURL.isEmpty ? "" : trimmedToken)
             do { try config.save() } catch {
                 try CLIProxyToken.save(previousToken)

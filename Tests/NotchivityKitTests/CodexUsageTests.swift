@@ -85,4 +85,24 @@ private func rolloutLine(
         try Data("not a usage record\n".utf8).write(to: today.appendingPathComponent("rollout-2026-09-14T16-00-00-empty.jsonl"))
         #expect(CodexUsageSource.newestReading(in: sessions)?.observedAt == UsageParsing.epochSeconds("2026-09-14T13:00:00Z"))
     }
+
+    /// A file last modified before the best record so far cannot hold a newer one, so it is never
+    /// opened. The old file here claims a newer record than its own mtime allows, which proves it.
+    @Test func newestReadingStopsAtFilesOlderThanTheBestRecord() throws {
+        let sessions = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: sessions) }
+        let files = [
+            ("2026/09/14/rollout-recent.jsonl", "2026-09-14T12:00:00Z", "2026-09-14T12:00:01Z"),
+            ("2026/09/01/rollout-old.jsonl", "2026-09-14T20:00:00Z", "2026-09-01T09:00:00Z"),
+        ]
+        for (path, recorded, modified) in files {
+            let file = sessions.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try (rolloutLine(timestamp: recorded) + Data("\n".utf8)).write(to: file)
+            let date = Date(timeIntervalSince1970: try #require(UsageParsing.epochSeconds(modified)))
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+
+        #expect(CodexUsageSource.newestReading(in: sessions)?.observedAt == UsageParsing.epochSeconds("2026-09-14T12:00:00Z"))
+    }
 }

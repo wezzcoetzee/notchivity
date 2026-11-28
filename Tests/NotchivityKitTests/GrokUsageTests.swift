@@ -81,7 +81,8 @@ private func billingLine(
         try FileManager.default.createDirectory(at: source.directory.appendingPathComponent("logs"), withIntermediateDirectories: true)
         try Data().write(to: source.authFile)
         let missing = await source.fetch(previous: [])
-        #expect(missing.first?.failure != nil)
+        #expect(missing.first?.failure == .noReading(.grok))
+        #expect(missing.first?.failure?.short == "no snapshot yet · run /usage")
         let log = source.directory.appendingPathComponent("logs/unified.jsonl")
         try (billingLine() + Data("\n".utf8)).write(to: log)
         let fresh = await source.fetch(previous: missing)
@@ -105,7 +106,9 @@ private func billingLine(
         let result = await source.fetch(previous: [previous])
         #expect(result.first?.monthlyPct == nil)
         #expect(result.first?.windows == [.monthly])
-        #expect(result.first?.failure != nil)
+        #expect(result.first?.failure == nil)
+        #expect(result.first?.periodEnded == true)
+        #expect(result.first?.fix == .runInTerminal("grok"))
         #expect(EventDiff.usage(old: [previous], new: result).isEmpty)
     }
 
@@ -137,7 +140,7 @@ private func billingLine(
         new.monthlyPct = 95
         let events = EventDiff.usage(old: [old], new: [new])
         #expect(events.count == 1)
-        #expect(events.first?.headline == "monthly at 95% · grok")
+        #expect(events.first?.headline == "month at 95% · grok")
         #expect(EventDiff.usage(old: [new], new: [new]).isEmpty)
         #expect(EventDiff.usage(old: [new], new: [old]).first?.kind == .limitReset)
     }

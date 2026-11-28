@@ -114,12 +114,12 @@ public struct GrokUsageSource: UsageSource {
             usage
             ?? AccountUsage(
                 id: Self.accountId, label: "grok", provider: .grok,
-                failure: .other("no billing snapshot yet, open grok and run /usage"))
+                failure: .noReading(.grok))
         if let reset = result.windows.first.flatMap(result.resetsAt), reset <= Date().timeIntervalSince1970 {
             // A shared pool can be used outside this CLI, so an old snapshot cannot prove 0%.
             result.weeklyPct = nil
             result.monthlyPct = nil
-            result.failure = .other("usage period ended, open grok and run /usage")
+            result.periodEnded = true
         }
         return [result]
     }

@@ -66,25 +66,36 @@ public struct CodexUsageSource: UsageSource {
             return [
                 AccountUsage(
                     id: Self.accountId, label: Self.label, provider: .codex,
-                    failure: .other("no usage recorded yet, run codex once"))
+                    failure: .noReading(.codex))
             ]
         }
         return [reading.accountUsage(now: Date().timeIntervalSince1970)]
     }
 
     /// Sessions can resume long after creation, so filenames and day directories do not
-    /// determine which usage record is freshest.
+    /// determine which usage record is freshest. A record is written before its file was last
+    /// modified, so walking files newest-modified first can stop at the first file last touched
+    /// before the best record so far: it and everything after it are older. Without that, every
+    /// poll would read the tail of every rollout Codex ever wrote.
     static func newestReading(in sessions: URL) -> CodexReading? {
+        let rollouts = dayDirectories(in: sessions).flatMap(contents(of:))
+            .filter { $0.pathExtension == "jsonl" }
+            .map { (url: $0, modified: modified($0)) }
+            .sorted { $0.modified > $1.modified }
         var newest: CodexReading?
-        for day in dayDirectories(in: sessions) {
-            for rollout in contents(of: day) where rollout.pathExtension == "jsonl" {
-                guard let reading = reading(inTailOf: rollout) else { continue }
-                if newest.map({ reading.observedAt > $0.observedAt }) ?? true {
-                    newest = reading
-                }
+        for rollout in rollouts {
+            if let newest, rollout.modified.timeIntervalSince1970 < newest.observedAt { break }
+            guard let reading = reading(inTailOf: rollout.url) else { continue }
+            if newest.map({ reading.observedAt > $0.observedAt }) ?? true {
+                newest = reading
             }
         }
         return newest
+    }
+
+    /// Unknown sorts first and never ends the walk, so a file we cannot date is still read.
+    private static func modified(_ file: URL) -> Date {
+        (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantFuture
     }
 
     /// Rollouts live under `sessions/YYYY/MM/DD`.
@@ -93,7 +104,7 @@ public struct CodexUsageSource: UsageSource {
     }
 
     static func contents(of directory: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey])) ?? []
     }
 
     static func subdirectories(_ directory: URL) -> [URL] {

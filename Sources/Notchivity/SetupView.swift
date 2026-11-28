@@ -13,19 +13,20 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 // Amber like the same label under the notch, so the two counts read as one number.
-                Text(headline).foregroundStyle(setup.blocking > 0 ? Color.warn : Color.dim)
+                Text(setup.headline).font(.body).foregroundStyle(setup.headlineNeedsLook ? Color.warn : Color.dim)
                 Spacer()
                 // The dashboard is always one click away, whatever the results.
                 // "skip" while required checks fail, so it is clear the checks are being set aside.
-                Button(setup.blocking > 0 ? "skip for now" : "close", action: setup.close).buttonStyle(.plain).foregroundStyle(Color.link)
+                Button(setup.skippable ? "skip for now" : "close", action: setup.skip).buttonStyle(.plain).foregroundStyle(Color.link)
+                    .panelHitTarget()
             }
             .font(.detail).foregroundStyle(Color.dim)
             .padding(.horizontal, 18)
             .frame(height: geometry.notchHeight)
             .padding(.bottom, 8)
 
-            if setup.checks.isEmpty {
-                Text("running checks…").font(.body).foregroundStyle(Color.dim).padding(.horizontal, 18)
+            if setup.firstRunInFlight {
+                Text("click Always Allow in the macOS prompt").font(.body).foregroundStyle(Color.warn).padding(.horizontal, 18)
             }
             ForEach(setup.requiredToDo) { check in
                 SetupRow(check: check, setup: setup)
@@ -44,8 +45,11 @@ struct SetupView: View {
             }
             // Only once the arrow keys are on a row, like the dashboard's legend.
             if setup.focusedCheck != nil {
-                Text("↑↓ move · ↩ fix · esc back").font(.detail).foregroundStyle(Color.dim)
+                Dotted(wraps: true) { ForEach(legend, id: \.self) { Text($0) } }
+                    .font(.detail).foregroundStyle(Color.dim)
                     .padding(.horizontal, 18).padding(.top, 8)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(legend.joined(separator: ", "))
             }
         }
         .padding(.bottom, 14)
@@ -58,17 +62,18 @@ struct SetupView: View {
             Dot(color: .good, size: 8).offset(y: 1)
             Text("\(setup.passed.count) passed").font(.body).foregroundStyle(Color.dim)
             Spacer()
-            Button(setup.showPassed ? "hide" : "show") { setup.showPassed.toggle() }
-                .buttonStyle(.plain).font(.detail).foregroundStyle(Color.link)
+            Button(setup.showPassed ? "hide" : "show", action: setup.togglePassed)
+                .buttonStyle(.plain).font(.detail).foregroundStyle(Color.link).panelHitTarget()
         }
         .frame(minHeight: ExpandedView.rowHeight)
         .padding(.horizontal, 18)
         .overlay(alignment: .top) { Rectangle().fill(Color.rule).frame(height: 1).padding(.horizontal, 18) }
     }
 
-    private var headline: String {
-        guard setup.hasRun else { return "setup" }
-        return setup.blocking == 0 ? "setup done" : "\(setup.blocking) to set up"
+    private var legend: [String] {
+        ["↑↓ move"] + (setup.focusedHasFix ? ["↩ fix"] : []) + ["s \(setup.skippable ? "skip" : "close")"] + (setup.passed.isEmpty ? [] : ["p passed"]) + [
+            "esc close"
+        ]
     }
 }
 
@@ -98,8 +103,8 @@ private struct SetupRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             // The row text reads as one element and the fix stays a separate, pressable button.
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([check.title, statusWord, check.detail].compactMap { $0 }.joined(separator: ", "))
-            if let fix = check.fix { FixLink(fix: fix, setup: setup, quiet: optional) }
+            .accessibilityLabel(check.spokenSummary)
+            if let fix = check.fix { FixLink(fix: fix, setup: setup, checkID: check.id, quiet: optional, rowFocused: setup.focusedCheck == check.id) }
         }
         .padding(.vertical, 5)
         // The dashboard's 43pt row, so the checklist and the PR list share one rhythm.
@@ -120,45 +125,38 @@ private struct SetupRow: View {
         case .off: return .standby
         }
     }
-
-    private var statusWord: String {
-        switch check.status {
-        case .pass: return "passing"
-        case .fail: return "failing"
-        case .warn: return "warning"
-        case .off: return "off"
-        }
-    }
 }
 
 /// A setup fix as a plain blue link, in the checklist and under a dashboard error. When the
 /// click has no other visible effect the link says so: "checking…" for as long as a retry runs,
-/// or the feedback `apply` returns ("copied") for a moment.
+/// "waiting for sign-in…" after "open Claude Code" (or "waiting for codex…"), "copying…" during a move, or the model's feedback ("copied") for a moment.
 struct FixLink: View {
     let fix: SetupCheck.Fix
     @ObservedObject var setup: SetupModel
-    /// An optional fix: Dimmed Grey until hovered, so required fixes lead the eye.
+    /// The row's check id, which keys its feedback; dashboard links without one key it by the fix itself.
+    var checkID: String?
+    /// An optional fix: Dimmed Grey until hovered or its row has keyboard focus, so required fixes lead the eye.
     var quiet = false
+    var rowFocused = false
     @State private var hovering = false
-    @State private var feedback: String?
-    @State private var clear: Task<Void, Never>?
 
-    private var shown: String? { fix == .retry && setup.retrying ? "checking…" : feedback }
+    private var key: String { checkID ?? fix.feedbackKey }
+
+    private var shown: String? {
+        if fix.isRetry && setup.retrying { return "checking…" }
+        if setup.awaitingSignIn.contains(key) { return "waiting for sign-in…" }
+        if let tool = setup.awaitingUsage[key] { return "waiting for \(tool)…" }
+        if setup.copying.contains(key) { return "copying…" }
+        if setup.terminalPending.contains(key) { return "opening Terminal…" }
+        return setup.feedback[key]
+    }
 
     var body: some View {
-        Button(shown ?? fix.label) {
-            guard let said = setup.apply(fix) else { return }
-            feedback = said
-            clear?.cancel()
-            clear = Task {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                feedback = nil
-            }
-        }
-        .buttonStyle(.plain)
-        .font(.detail)
-        .foregroundStyle(shown == nil && (!quiet || hovering) ? Color.link : Color.dim)
-        .onHover { hovering = $0 }
+        Button(shown ?? fix.label) { setup.apply(fix, for: checkID) }
+            .buttonStyle(.plain)
+            .font(.detail)
+            .panelHitTarget()
+            .foregroundStyle(shown == nil && (!quiet || hovering || rowFocused) ? Color.link : Color.dim)
+            .onHover { hovering = $0 }
     }
 }

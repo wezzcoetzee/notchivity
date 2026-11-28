@@ -155,14 +155,19 @@ public struct Spend: Equatable, Sendable {
         calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
     }
 
+    /// Dollars as "$1,234.50" whatever the system locale, so a figure never mixes its separators.
+    private static func dollars(_ amount: Double, decimals: Int) -> String {
+        "$" + amount.formatted(.number.locale(Locale(identifier: "en_US")).precision(.fractionLength(decimals)))
+    }
+
     /// "$48.20", or whole dollars past $1,000 where cents are noise.
     public static func money(_ dollars: Double) -> String {
-        dollars >= 1000 ? "$" + dollars.formatted(.number.precision(.fractionLength(0))) : String(format: "$%.2f", dollars)
+        Self.dollars(dollars, decimals: dollars >= 1000 ? 0 : 2)
     }
 
     /// A limit, which is whole dollars: "$60".
     public static func limit(_ dollars: Double) -> String {
-        "$" + dollars.formatted(.number.precision(.fractionLength(0)))
+        Self.dollars(dollars, decimals: 0)
     }
 
     /// "980K", "312M", "1.42B".

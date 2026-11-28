@@ -3,10 +3,11 @@ import Testing
 @testable import NotchivityKit
 
 struct TimeFormattingTests {
-    @Test func countdownPicksTheTwoLargestUnits() {
+    @Test func countdownPicksTheTwoLargestUnitsAndDropsZeros() {
         let cases: [(Int, String)] = [
             (-5, "now"), (0, "now"), (30, "<1m"), (3599, "59m"),
-            (3600, "1h 0m"), (86_399, "23h 59m"), (4 * 86_400 + 8 * 3600 + 59 * 60, "4d 8h"),
+            (3600, "1h"), (3660, "1h 1m"), (86_399, "23h 59m"), (4 * 86_400 + 8 * 3600 + 59 * 60, "4d 8h"),
+            (4 * 86_400 + 59 * 60, "4d"),
         ]
         for (seconds, text) in cases {
             #expect(TimeFormatting.countdown(secondsRemaining: seconds) == text)
