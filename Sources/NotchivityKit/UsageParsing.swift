@@ -15,7 +15,11 @@ public enum UsageParsing {
     public static func epochSeconds(_ value: Any?) -> Double? {
         if let seconds = number(value) { return seconds }
         guard let string = value as? String else { return nil }
-        return (fractional.date(from: string) ?? whole.date(from: string))?.timeIntervalSince1970
+        // Grok writes nanoseconds, which the fractional formatter may refuse; the second is enough.
+        let date =
+            fractional.date(from: string) ?? whole.date(from: string)
+            ?? whole.date(from: string.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+        return date?.timeIntervalSince1970
     }
 
     // Shared because the spend reader parses a timestamp per log line; ISO8601DateFormatter is thread safe.

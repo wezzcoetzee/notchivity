@@ -35,6 +35,56 @@ private func spend(weekStart: Date, today: Int, todayCost: Double, weekCost: Dou
     return Spend(weekStart: weekStart, days: days, today: today)
 }
 
+private func json(_ object: [String: Any]) -> String {
+    String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)!
+}
+
+/// A Codex rollout's turn context and token count lines, trimmed to the parts spend reads.
+private func codexModel(_ model: String, at: Date) -> String {
+    json(["timestamp": ISO8601DateFormatter().string(from: at), "type": "turn_context", "payload": ["model": model]])
+}
+
+private func codexTokens(at: Date, input: Int, cached: Int, output: Int) -> String {
+    func usage(_ input: Int, _ cached: Int, _ output: Int) -> [String: Any] {
+        ["input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": output, "total_tokens": input + output]
+    }
+    return json([
+        "timestamp": ISO8601DateFormatter().string(from: at), "type": "event_msg",
+        "payload": ["type": "token_count", "info": ["total_token_usage": usage(input, cached, output), "last_token_usage": usage(input, cached, output)]],
+    ])
+}
+
+/// Grok writes nanoseconds and a UTC offset rather than "Z".
+private func grokTime(_ date: Date) -> String {
+    ISO8601DateFormatter().string(from: date).replacingOccurrences(of: "Z", with: ".384796722+00:00")
+}
+
+private func grokUsage(_ turns: [(at: Date, model: String, input: Int, cached: Int, output: Int, ticks: Int)]) -> String {
+    json([
+        "sessionId": "s",
+        "turns": turns.map { turn in
+            [
+                "endedAt": grokTime(turn.at),
+                "modelUsage": [
+                    turn.model: [
+                        "inputTokens": turn.input, "cachedReadTokens": turn.cached, "cacheCreationTokens": 0, "outputTokens": turn.output,
+                        "costUsdTicks": turn.ticks,
+                    ]
+                ],
+            ] as [String: Any]
+        },
+    ])
+}
+
+private func temporaryHome() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+}
+
+private func write(_ text: String, to file: URL) throws {
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try text.write(to: file, atomically: true, encoding: .utf8)
+}
+
 @Suite struct SpendTests {
     @Test func pricesEachTokenKindAtItsOwnRate() throws {
         let opus = try response(logLine())
@@ -69,7 +119,7 @@ private func spend(weekStart: Date, today: Int, todayCost: Double, weekCost: Dou
         try ([logLine(at: now), logLine(at: now), logLine(id: "old", at: lastWeek)].joined(separator: "\n") + "\n")
             .write(to: file, atomically: true, encoding: .utf8)
 
-        let reader = SpendReader(home: home)
+        let reader = SpendReader(home: home, environment: [:])
         let first = try #require(await reader.read(now: now))
         #expect(first.todayCost == first.weekCost)
         #expect(first.weekTokens == 107_010)
@@ -82,9 +132,58 @@ private func spend(weekStart: Date, today: Int, todayCost: Double, weekCost: Dou
         #expect(second.weekTokens == 2 * 107_010)
     }
 
+    @Test func astraPricesCachedInputAtItsOwnRateAndLongPromptsHigher() {
+        let short = TokenCount(inputIncludingCache: 3000, output: 200, cacheRead: 1000, cacheWrite: 0)
+        #expect(short.input == 2000)
+        #expect(abs(short.cost(model: "gpt-6.3-astra") - (2000 * 8 + 1000 * 0.4 + 200 * 40) / 1e6) < 1e-12)
+        let long = TokenCount(inputIncludingCache: 300_000, output: 0, cacheRead: 0, cacheWrite: 0)
+        #expect(abs(long.cost(model: "gpt-6.3-astra") - 300_000 * 16 / 1e6) < 1e-12)
+        #expect(long.cost(model: "gpt-7-astra") == long.cost(model: "gpt-6.3-astra"))
+    }
+
+    @Test func codexCountsWhatTheRunningTotalGrewThisWeek() async throws {
+        let home = temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date()
+        let lastWeek = Spend.weekStart(of: now).addingTimeInterval(-3600)
+        let rollout = home.appendingPathComponent(".codex/sessions/2026/01/01/rollout-a.jsonl")
+        // A session resumed this week, its last total logged twice.
+        try write(
+            [
+                codexModel("gpt-6.3-astra", at: lastWeek), codexTokens(at: lastWeek, input: 1000, cached: 0, output: 100),
+                codexTokens(at: now, input: 3000, cached: 1000, output: 300), codexTokens(at: now, input: 3000, cached: 1000, output: 300),
+            ].joined(separator: "\n") + "\n", to: rollout)
+
+        let spend = try #require(await SpendReader(home: home, environment: [:]).read(now: now))
+        #expect(spend.weekTokens == 1000 + 1000 + 200)
+        #expect(abs(spend.weekCost - (1000 * 8 + 1000 * 0.4 + 200 * 40) / 1e6) < 1e-12)
+    }
+
+    @Test func grokUsesItsOwnCostAndPricesProxiedModels() async throws {
+        let home = temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date()
+        let usage = home.appendingPathComponent(".grok/sessions/%2Ftmp/s/usage.json")
+        try write(
+            grokUsage([
+                (now, "grok-4.7-build", 31481, 1152, 40, 209_011_600),
+                (now, "claude-haiku-5-5", 40030, 0, 4, 0),
+                (Spend.weekStart(of: now).addingTimeInterval(-60), "grok-4.7-build", 1_000_000, 0, 0, 10_000_000_000),
+            ]), to: usage)
+
+        let reader = SpendReader(home: home, environment: [:])
+        let first = try #require(await reader.read(now: now))
+        #expect(first.weekTokens == 31521 + 40034)
+        #expect(abs(first.weekCost - (0.0209011600 + (40030 * 0.10 + 4 * 0.50) / 1e6)) < 1e-12)
+
+        // Grok rewrites the file whole; a re-read replaces the session's count rather than adding to it.
+        try write(grokUsage([(now, "grok-4.7-build", 31481, 1152, 40, 209_011_600)]), to: usage)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(1)], ofItemAtPath: usage.path)
+        #expect(try #require(await reader.read(now: now)).weekTokens == 31521)
+    }
+
     @Test func noLogsMeansNoSpend() async {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        #expect(await SpendReader(home: home).read() == nil)
+        #expect(await SpendReader(home: temporaryHome(), environment: [:]).read() == nil)
     }
 
     @Test func alertsOnceWhenALimitIsCrossed() {

@@ -1,24 +1,27 @@
 import Foundation
 
 /// API list prices in dollars per million tokens. Cache writes are a fixed multiple of input
-/// (1.25x for the 5 minute TTL, 2x for 1 hour); cache reads differ by model, so they are listed.
+/// (1.25x for Anthropic's 5 minute TTL and OpenAI's 30 minute one, 2x for Anthropic's 1 hour);
+/// cache reads differ by model, so they are listed.
 struct ModelPrice: Equatable {
     let input: Double
     let output: Double
     let cacheRead: Double
-    /// Haiku 5.5 bills a prompt over 100K tokens at a higher tier.
+    /// A prompt over `above` tokens bills at a higher tier: Haiku 5.5 past 100K, Astra past 272K.
     var longPrompt: Tier?
 
     struct Tier: Equatable {
         let input: Double
         let output: Double
         let cacheRead: Double
+        let above: Int
     }
 
-    static let longPromptTokens = 100_000
+    private static let astra = ModelPrice(input: 8, output: 40, cacheRead: 0.40, longPrompt: .init(input: 16, output: 60, cacheRead: 0.80, above: 272_000))
+    private static let sol = ModelPrice(input: 2, output: 10, cacheRead: 0.10)
 
     /// Most specific prefix first, so "claude-opus-5" never claims "claude-opus-5-5".
-    /// Checked 2026-11; update alongside Anthropic's pricing page.
+    /// Checked 2026-12; update alongside Anthropic's and OpenAI's pricing pages.
     private static let table: [(prefix: String, price: ModelPrice)] = [
         ("claude-fable-5-2", .init(input: 8, output: 40, cacheRead: 0.20)),
         ("claude-mythos-5-2", .init(input: 8, output: 40, cacheRead: 0.20)),
@@ -38,9 +41,13 @@ struct ModelPrice: Equatable {
         ("claude-sonnet-4", .init(input: 3, output: 15, cacheRead: 0.30)),
         (
             "claude-haiku-5-5",
-            .init(input: 0.10, output: 0.50, cacheRead: 0.01, longPrompt: .init(input: 0.50, output: 2.50, cacheRead: 0.05))
+            .init(input: 0.10, output: 0.50, cacheRead: 0.01, longPrompt: .init(input: 0.50, output: 2.50, cacheRead: 0.05, above: 100_000))
         ),
         ("claude-haiku-4-5", .init(input: 1, output: 5, cacheRead: 0.10)),
+        ("gpt-6.3-astra", astra),
+        ("gpt-6.2-astra", astra),
+        ("gpt-6.2-sol", sol),
+        ("gpt-6.1-sol", sol),
     ]
 
     /// An id the table does not know yet (a newer release) is priced as the newest model of
@@ -49,13 +56,14 @@ struct ModelPrice: Equatable {
         if let match = table.first(where: { model.hasPrefix($0.prefix) }) { return match.price }
         let newest = [
             "fable": "claude-fable-5-2", "mythos": "claude-mythos-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+            "astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol",
         ]
         guard let family = newest.first(where: { model.contains($0.key) }) else { return nil }
         return table.first { $0.prefix == family.value }?.price
     }
 }
 
-/// The token counts of one API response.
+/// The token counts of one API response. `input` is only the uncached part of the prompt.
 struct TokenCount: Equatable {
     var input = 0
     var output = 0
@@ -67,9 +75,7 @@ struct TokenCount: Equatable {
 
     func cost(_ price: ModelPrice) -> Double {
         let prompt = input + cacheWrite5m + cacheWrite1h + cacheRead
-        let tier =
-            prompt > ModelPrice.longPromptTokens
-            ? price.longPrompt : nil
+        let tier = price.longPrompt.flatMap { prompt > $0.above ? $0 : nil }
         let inputRate = tier?.input ?? price.input
         let dollars =
             Double(input) * inputRate + Double(output) * (tier?.output ?? price.output)
@@ -77,6 +83,29 @@ struct TokenCount: Equatable {
             + Double(cacheRead) * (tier?.cacheRead ?? price.cacheRead)
         return dollars / 1_000_000
     }
+
+    func cost(model: String) -> Double { ModelPrice.forModel(model).map { cost($0) } ?? 0 }
+
+    /// OpenAI-style counts, where `input` includes the cached reads and writes.
+    init(inputIncludingCache: Int, output: Int, cacheRead: Int, cacheWrite: Int) {
+        self.init(input: max(0, inputIncludingCache - cacheRead - cacheWrite), output: output, cacheWrite5m: cacheWrite, cacheRead: cacheRead)
+    }
+
+    init(input: Int = 0, output: Int = 0, cacheWrite5m: Int = 0, cacheWrite1h: Int = 0, cacheRead: Int = 0) {
+        self.input = input
+        self.output = output
+        self.cacheWrite5m = cacheWrite5m
+        self.cacheWrite1h = cacheWrite1h
+        self.cacheRead = cacheRead
+    }
+
+    static func - (a: TokenCount, b: TokenCount) -> TokenCount {
+        TokenCount(
+            input: a.input - b.input, output: a.output - b.output, cacheWrite5m: a.cacheWrite5m - b.cacheWrite5m,
+            cacheWrite1h: a.cacheWrite1h - b.cacheWrite1h, cacheRead: a.cacheRead - b.cacheRead)
+    }
+
+    var isNegative: Bool { input < 0 || output < 0 || cacheWrite5m < 0 || cacheWrite1h < 0 || cacheRead < 0 }
 }
 
 /// One assistant response as Claude Code logged it.
@@ -88,7 +117,7 @@ struct LoggedResponse: Equatable {
     let at: Double
     let tokens: TokenCount
 
-    var cost: Double { ModelPrice.forModel(model).map(tokens.cost) ?? 0 }
+    var cost: Double { tokens.cost(model: model) }
 
     static let marker = Data("\"output_tokens\"".utf8)
 
@@ -114,6 +143,75 @@ struct LoggedResponse: Equatable {
                 input: count(usage["input_tokens"]), output: count(usage["output_tokens"]),
                 cacheWrite5m: split == nil ? written : count(split?["ephemeral_5m_input_tokens"]),
                 cacheWrite1h: oneHour, cacheRead: count(usage["cache_read_input_tokens"])))
+    }
+}
+
+/// The lines of a Codex rollout that spend reads: the model each turn runs on, and the
+/// session's running token total after each response.
+enum CodexLogLine: Equatable {
+    case model(String)
+    /// `last` is the latest response alone, used when the running total goes backwards.
+    case usage(at: Double, total: TokenCount, last: TokenCount)
+
+    static let markers = [Data("\"token_count\"".utf8), Data("\"turn_context\"".utf8)]
+
+    static func parse(_ line: Data) -> CodexLogLine? {
+        guard markers.contains(where: { line.range(of: $0) != nil }),
+            let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+            let payload = root["payload"] as? [String: Any]
+        else { return nil }
+        if root["type"] as? String == "turn_context" { return (payload["model"] as? String).map(CodexLogLine.model) }
+        // A rate-limit-only update has no info.
+        guard payload["type"] as? String == "token_count",
+            let info = payload["info"] as? [String: Any],
+            let total = (info["total_token_usage"] as? [String: Any]).map(tokens),
+            let at = UsageParsing.epochSeconds(root["timestamp"])
+        else { return nil }
+        return .usage(at: at, total: total, last: (info["last_token_usage"] as? [String: Any]).map(tokens) ?? TokenCount())
+    }
+
+    private static func tokens(_ usage: [String: Any]) -> TokenCount {
+        func count(_ key: String) -> Int { UsageParsing.number(usage[key]).map { Int($0) } ?? 0 }
+        return TokenCount(
+            inputIncludingCache: count("input_tokens"), output: count("output_tokens"),
+            cacheRead: count("cached_input_tokens"), cacheWrite: count("cache_write_input_tokens"))
+    }
+}
+
+/// A Grok Build session's `usage.json`, which Grok rewrites whole after every turn.
+struct GrokSessionUsage: Decodable {
+    var turns: [Turn]?
+
+    struct Turn: Decodable {
+        let endedAt: String?
+        let modelUsage: [String: Model]?
+    }
+
+    struct Model: Decodable {
+        var inputTokens = 0
+        var outputTokens = 0
+        var cachedReadTokens = 0
+        var cacheCreationTokens = 0
+        /// Grok's own price in 1e-10 dollars. Models it does not sell (Claude through a proxy) log 0.
+        var costUsdTicks = 0
+
+        enum CodingKeys: CodingKey { case inputTokens, outputTokens, cachedReadTokens, cacheCreationTokens, costUsdTicks }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            func count(_ key: CodingKeys) throws -> Int { try c.decodeIfPresent(Int.self, forKey: key) ?? 0 }
+            inputTokens = try count(.inputTokens)
+            outputTokens = try count(.outputTokens)
+            cachedReadTokens = try count(.cachedReadTokens)
+            cacheCreationTokens = try count(.cacheCreationTokens)
+            costUsdTicks = try count(.costUsdTicks)
+        }
+
+        var tokens: TokenCount {
+            TokenCount(inputIncludingCache: inputTokens, output: outputTokens, cacheRead: cachedReadTokens, cacheWrite: cacheCreationTokens)
+        }
+
+        func cost(model: String) -> Double { costUsdTicks > 0 ? Double(costUsdTicks) / 1e10 : tokens.cost(model: model) }
     }
 }
 
@@ -182,64 +280,122 @@ public struct Spend: Equatable, Sendable {
     }
 }
 
-/// Reads Claude Code's session logs for this week's token spend. Every sign-in directory's
-/// `projects` folder is read once even when one links to another, and each file only from
-/// where the last read stopped, since a week of logs runs to gigabytes.
+/// Reads this week's token spend from the local logs of Claude Code (every sign-in directory's
+/// `projects` folder, once even when one links to another), Codex (`~/.codex/sessions`) and
+/// Grok Build (`~/.grok/sessions`). A week of logs runs to gigabytes, so the append-only logs
+/// (Claude's and Codex's) are read from where the last read stopped; Grok rewrites its small
+/// `usage.json` per session, so a changed one is re-read whole.
 public actor SpendReader {
-    private let roots: [URL]
+    private let claudeRoots: [URL]
+    private let codexSessions: URL
+    private let grokSessions: URL
     private var weekStart: Date?
     private var offsets: [String: UInt64] = [:]
     private var seen: Set<String> = []
-    private var days: [Spend.Day] = Array(repeating: .init(), count: 7)
+    /// Claude and Codex, which only ever add.
+    private var days: [Spend.Day] = SpendReader.emptyWeek
+    private var codexFiles: [String: CodexFile] = [:]
+    private var grokFiles: [String: GrokFile] = [:]
 
     private static let chunk = 4 * 1024 * 1024
+    private static let emptyWeek = Array(repeating: Spend.Day(), count: 7)
 
-    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    /// Codex logs the session's running total, and often the same total twice, so a response
+    /// is what the total grew by.
+    private struct CodexFile {
+        var model = ""
+        var total = TokenCount()
+    }
+
+    private struct GrokFile {
+        let modified: Date
+        let days: [Spend.Day]
+    }
+
+    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, environment: [String: String] = ProcessInfo.processInfo.environment) {
         let directories = [home.appendingPathComponent(ClaudeAccountDiscovery.defaultDirectoryName)] + ClaudeAccountDiscovery.siblingDirectories(home: home)
         var unique: [URL] = []
         for directory in directories {
             let projects = directory.appendingPathComponent("projects").resolvingSymlinksInPath()
             if !unique.contains(projects) { unique.append(projects) }
         }
-        roots = unique
+        claudeRoots = unique
+        codexSessions = CodexUsageSource(home: home).directory.appendingPathComponent("sessions")
+        grokSessions = GrokUsageSource(home: home, environment: environment).directory.appendingPathComponent("sessions")
     }
 
-    /// Nil when no Claude Code logs exist, so the panel shows nothing rather than $0.00.
+    /// Nil when no tool has logs, so the panel shows nothing rather than $0.00.
     public func read(now: Date = Date()) -> Spend? {
         let fileManager = FileManager.default
-        let existing = roots.filter { fileManager.fileExists(atPath: $0.path) }
-        guard !existing.isEmpty else { return nil }
+        let claude = claudeRoots.filter { fileManager.fileExists(atPath: $0.path) }
+        let codex = fileManager.fileExists(atPath: codexSessions.path)
+        let grok = fileManager.fileExists(atPath: grokSessions.path)
+        guard !claude.isEmpty || codex || grok else { return nil }
         let start = Spend.weekStart(of: now)
         // A new week starts from nothing; last week's files are skipped by date below.
         if start != weekStart {
             weekStart = start
             offsets = [:]
             seen = []
-            days = Array(repeating: .init(), count: 7)
+            days = Self.emptyWeek
+            codexFiles = [:]
+            grokFiles = [:]
         }
-        for root in existing { scan(root, since: start) }
+        for root in claude {
+            forEachFile(in: root, named: { $0.pathExtension == "jsonl" }, since: start) { file, size in
+                append(file, size: size) { countClaude($0, since: start) }
+            }
+        }
+        if codex {
+            forEachFile(in: codexSessions, named: { $0.pathExtension == "jsonl" }, since: start) { file, size in
+                append(file, size: size, restarted: { codexFiles[file.path] = nil }) { countCodex($0, file: file.path, since: start) }
+            }
+        }
+        var week = days
+        if grok {
+            var found: [String: GrokFile] = [:]
+            forEachFile(in: grokSessions, named: { $0.lastPathComponent == "usage.json" }, since: start) { file, _ in
+                let modified = Self.modified(file) ?? .distantFuture
+                found[file.path] =
+                    grokFiles[file.path].flatMap { $0.modified == modified ? $0 : nil }
+                    ?? GrokFile(modified: modified, days: grokDays(file, since: start))
+            }
+            grokFiles = found
+            for file in found.values { week = zip(week, file.days).map { Spend.Day(cost: $0.cost + $1.cost, tokens: $0.tokens + $1.tokens) } }
+        }
         let today = Spend.calendar.dateComponents([.day], from: start, to: Spend.calendar.startOfDay(for: now)).day ?? 0
-        return Spend(weekStart: start, days: days, today: min(max(today, 0), 6))
+        return Spend(weekStart: start, days: week, today: min(max(today, 0), 6))
     }
 
-    private func scan(_ root: URL, since start: Date) {
+    private static func modified(_ file: URL) -> Date? {
+        try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    /// Every matching file under `root` touched this week, with its size.
+    private func forEachFile(in root: URL, named matches: (URL) -> Bool, since start: Date, _ body: (URL, UInt64) -> Void) {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return }
-        for case let file as URL in files where file.pathExtension == "jsonl" {
+        for case let file as URL in files where matches(file) {
             guard let values = try? file.resourceValues(forKeys: Set(keys)),
                 let modified = values.contentModificationDate, modified >= start,
                 let size = values.fileSize.map(UInt64.init)
             else { continue }
-            // A file that shrank was rewritten; the seen set keeps a re-read from counting twice.
-            let offset = offsets[file.path].flatMap { $0 <= size ? $0 : nil } ?? 0
-            guard offset < size else { continue }
-            offsets[file.path] = read(file, from: offset, since: start)
+            body(file, size)
         }
+    }
+
+    /// Feeds each line added since the last read to `line`. A file that shrank was rewritten and
+    /// is read again from the start, after `restarted`.
+    private func append(_ file: URL, size: UInt64, restarted: () -> Void = {}, line: (Data) -> Void) {
+        let offset = offsets[file.path].flatMap { $0 <= size ? $0 : nil } ?? 0
+        if offset == 0 { restarted() }
+        guard offset < size else { return }
+        offsets[file.path] = read(file, from: offset, line: line)
     }
 
     /// Counts every complete line from `offset` and returns where the last one ended, so a
     /// line still being written is read whole next time.
-    private func read(_ file: URL, from offset: UInt64, since start: Date) -> UInt64 {
+    private func read(_ file: URL, from offset: UInt64, line: (Data) -> Void) -> UInt64 {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return offset }
         defer { try? handle.close() }
         try? handle.seek(toOffset: offset)
@@ -249,7 +405,7 @@ public actor SpendReader {
             pending.append(data)
             var lineStart = pending.startIndex
             while let newline = pending[lineStart...].firstIndex(of: 0x0A) {
-                count(pending[lineStart..<newline], since: start)
+                line(pending[lineStart..<newline])
                 lineStart = pending.index(after: newline)
             }
             consumed += UInt64(lineStart - pending.startIndex)
@@ -258,13 +414,54 @@ public actor SpendReader {
         return consumed
     }
 
-    private func count(_ line: Data, since start: Date) {
+    /// The day of the week `at` falls on, or nil outside it.
+    private static func day(_ at: Double, since start: Date) -> Int? {
+        guard at >= start.timeIntervalSince1970 else { return nil }
+        let day = Spend.calendar.dateComponents([.day], from: start, to: Date(timeIntervalSince1970: at)).day ?? 0
+        return (0..<7).contains(day) ? day : nil
+    }
+
+    private func add(_ tokens: TokenCount, model: String, at: Double, since start: Date) {
+        guard let day = Self.day(at, since: start) else { return }
+        days[day].cost += tokens.cost(model: model)
+        days[day].tokens += tokens.total
+    }
+
+    /// The seen set keeps a response logged once per content block, or a rewritten file, from
+    /// counting twice.
+    private func countClaude(_ line: Data, since start: Date) {
         guard let response = LoggedResponse.parse(line), response.at >= start.timeIntervalSince1970,
             seen.insert(response.key).inserted
         else { return }
-        let day = Spend.calendar.dateComponents([.day], from: start, to: Date(timeIntervalSince1970: response.at)).day ?? 0
-        guard (0..<7).contains(day) else { return }
-        days[day].cost += response.cost
-        days[day].tokens += response.tokens.total
+        add(response.tokens, model: response.model, at: response.at, since: start)
+    }
+
+    /// Every line moves the running total, including last week's in a resumed session, so the
+    /// first response this week counts only what it added.
+    private func countCodex(_ line: Data, file: String, since start: Date) {
+        guard let parsed = CodexLogLine.parse(line) else { return }
+        var state = codexFiles[file] ?? CodexFile()
+        defer { codexFiles[file] = state }
+        switch parsed {
+        case .model(let model):
+            state.model = model
+        case .usage(let at, let total, let last):
+            let grown = total - state.total
+            state.total = total
+            add(grown.isNegative ? last : grown, model: state.model, at: at, since: start)
+        }
+    }
+
+    private func grokDays(_ file: URL, since start: Date) -> [Spend.Day] {
+        var week = Self.emptyWeek
+        guard let data = try? Data(contentsOf: file), let session = try? JSONDecoder().decode(GrokSessionUsage.self, from: data) else { return week }
+        for turn in session.turns ?? [] {
+            guard let at = UsageParsing.epochSeconds(turn.endedAt), let day = Self.day(at, since: start) else { continue }
+            for (model, usage) in turn.modelUsage ?? [:] {
+                week[day].cost += usage.cost(model: model)
+                week[day].tokens += usage.tokens.total
+            }
+        }
+        return week
     }
 }

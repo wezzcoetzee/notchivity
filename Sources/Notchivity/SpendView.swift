@@ -34,7 +34,7 @@ struct SpendView: View {
             Text(summary).font(.detail).foregroundStyle(Color.dim).padding(.top, 3)
         }
         .padding(.top, 12)
-        .help("Claude Code tokens priced at Anthropic's API list prices. A subscription is billed differently.")
+        .help("Claude Code, Codex and Grok Build tokens priced at API list prices. A subscription is billed differently.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenSummary)
     }
