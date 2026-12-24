@@ -39,6 +39,13 @@ public enum Shell {
 
         let output = drain(stdout)
         let errors = drain(stderr)
+        let timeoutWork = DispatchWorkItem {
+            if process.isRunning {
+                timedOut.value = true
+                stop(process)
+            }
+        }
+        defer { timeoutWork.cancel() }
         // The handler must be in place before launch: a fast command can exit before we
         // would otherwise get to register it, and the continuation would never resume.
         try await withTaskCancellationHandler {
@@ -56,12 +63,7 @@ public enum Shell {
                 }
                 // Cancelled before the process existed: the handler below found nothing to stop.
                 if Task.isCancelled { stop(process) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    if process.isRunning {
-                        timedOut.value = true
-                        stop(process)
-                    }
-                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
             }
         } onCancel: {
             if process.isRunning { stop(process) }
@@ -69,13 +71,15 @@ public enum Shell {
         // A grandchild holding the pipe open would keep EOF from arriving, so the reader gets 2s.
         let out = await withCheckedContinuation { (continuation: CheckedContinuation<Data, Never>) in
             let once = Once()
-            Task.detached {
-                let data = await output.value
-                if once.claim() { continuation.resume(returning: data) }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+            let eofTimeout = DispatchWorkItem {
                 if once.claim() { continuation.resume(returning: Data()) }
             }
+            Task.detached {
+                let data = await output.value
+                eofTimeout.cancel()
+                if once.claim() { continuation.resume(returning: data) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: eofTimeout)
         }
         try Task.checkCancellation()
         guard !timedOut.value else { throw ShellError(description: "timed out") }
@@ -99,7 +103,11 @@ public enum Shell {
     private static func drain(_ pipe: Pipe) -> Task<Data, Never> {
         Task {
             await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { continuation.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) }
+                DispatchQueue.global().async {
+                    let handle = pipe.fileHandleForReading
+                    defer { try? handle.close() }
+                    continuation.resume(returning: (try? handle.readToEnd()) ?? Data())
+                }
             }
         }
     }

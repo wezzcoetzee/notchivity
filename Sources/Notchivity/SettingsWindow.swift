@@ -5,8 +5,9 @@ import SwiftUI
 /// Cmd-, only works once the window is open: the app is an accessory and the notch panel never
 /// activates it.
 @MainActor
-final class SettingsWindowController {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
+    static let windowTitle = "Notchivity Settings"
     private var window: NSWindow?
     private let navigation = SettingsNavigation()
 
@@ -19,11 +20,12 @@ final class SettingsWindowController {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: SettingsView.height),
                 styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.title = "Notchivity Settings"
+            window.title = Self.windowTitle
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.backgroundColor = .black
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(model: model, navigation: navigation))
             window.center()
             self.window = window
@@ -31,6 +33,18 @@ final class SettingsWindowController {
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         if focusSlack { navigation.slackFocusRequests += 1 }
+    }
+
+    /// Releases the window, its backing store, and its SwiftUI view tree once closed so Settings
+    /// does not stay resident in RAM or observe `AppModel` updates while hidden.
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow, closing === window else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.window === closing, !closing.isVisible else { return }
+            closing.contentView = nil
+            closing.delegate = nil
+            self.window = nil
+        }
     }
 }
 
@@ -119,10 +133,15 @@ struct SettingsView: View {
         // At the root, not on the General tab, so they fire whichever tab is showing.
         .onChange(of: navigation.tab) { saveSlack() }
         .onChange(of: slackFocus) { saveSlack() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in saveSlack() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in saveSlack() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow)?.title == SettingsWindowController.windowTitle { saveSlack() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow)?.title == SettingsWindowController.windowTitle { saveSlack() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in saveSlack() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard (note.object as? NSWindow)?.title == SettingsWindowController.windowTitle else { return }
             if !slackDirty { slack = Config.load() }
             // Back from System Settings, where notifications may just have been allowed.
             if tab == .notifications { setup.refreshNotificationStatus() }

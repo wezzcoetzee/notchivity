@@ -5,7 +5,7 @@ public struct CLIProxyUsageSource {
     private let session: URLSession
     private let token: () throws -> String
 
-    public init(baseURL: String, session: URLSession = .shared, token: @escaping () throws -> String = CLIProxyToken.load) {
+    public init(baseURL: String, session: URLSession = NetworkSession.shared, token: @escaping () throws -> String = CLIProxyToken.load) {
         self.baseURL = baseURL
         self.session = session
         self.token = token
@@ -43,7 +43,7 @@ public struct CLIProxyUsageSource {
             var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await session.data(for: request, delegate: NoRedirects())
+            let (data, response) = try await session.data(for: request, delegate: Self.noRedirects)
             guard let response = response as? HTTPURLResponse else { throw UsageError.other("unreadable CLI proxy response") }
             guard response.statusCode == 200 else {
                 let status = response.statusCode
@@ -155,7 +155,9 @@ public struct CLIProxyUsageSource {
         let periodSeconds: Int?
     }
 
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    private static let noRedirects = NoRedirects()
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void

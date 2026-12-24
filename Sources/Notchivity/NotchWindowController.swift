@@ -194,7 +194,11 @@ final class NotchWindowController {
     /// way, so the session, selection and a pending ask end with it.
     func close() {
         if geometry.state == .expanded { collapse() }
+        hoverTask?.cancel()
+        hoverTask = nil
+        cancellables.removeAll()
         panel.close()
+        panel.contentView = nil
     }
 
     /// `NOTCHIVITY_STATE=expanded|peek` pins the panel open for screenshots.
@@ -212,23 +216,31 @@ final class NotchWindowController {
         self.screen = screen
         screenFrame = screen.frame
         let centerX: CGFloat
+        let notchWidth: CGFloat
+        let notchHeight: CGFloat
+        let isFake: Bool
         if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            geometry.notchWidth = right.minX - left.maxX
-            geometry.notchHeight = left.height
-            geometry.isFake = false
+            notchWidth = right.minX - left.maxX
+            notchHeight = left.height
+            isFake = false
             centerX = (left.maxX + right.minX) / 2
         } else {
-            geometry.notchWidth = NotchGeometry.fallbackWidth
-            geometry.notchHeight = max(screen.frame.maxY - screen.visibleFrame.maxY, 24)
-            geometry.isFake = true
+            notchWidth = NotchGeometry.fallbackWidth
+            notchHeight = max(screen.frame.maxY - screen.visibleFrame.maxY, 24)
+            isFake = true
             centerX = screen.frame.midX
         }
-        geometry.screenHeight = screen.visibleFrame.height
+        if geometry.notchWidth != notchWidth { geometry.notchWidth = notchWidth }
+        if geometry.notchHeight != notchHeight { geometry.notchHeight = notchHeight }
+        if geometry.isFake != isFake { geometry.isFake = isFake }
+        if geometry.screenHeight != screen.visibleFrame.height { geometry.screenHeight = screen.visibleFrame.height }
         let size = Self.windowSize
-        panel.setFrame(
-            NSRect(
-                x: centerX - size.width / 2, y: screen.frame.maxY - size.height,
-                width: size.width, height: size.height), display: true)
+        let targetFrame = NSRect(
+            x: centerX - size.width / 2, y: screen.frame.maxY - size.height,
+            width: size.width, height: size.height)
+        if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: true)
+        }
     }
 
     /// A context menu takes the pointer off the panel; closing under it would dismiss the menu's owner.

@@ -50,16 +50,21 @@ struct ModelPrice: Equatable {
         ("gpt-6.1-sol", sol),
     ]
 
+    private static let newest: [(family: String, price: ModelPrice)] = [
+        ("fable", .init(input: 8, output: 40, cacheRead: 0.20)),
+        ("mythos", .init(input: 8, output: 40, cacheRead: 0.20)),
+        ("opus", .init(input: 4, output: 20, cacheRead: 0.20)),
+        ("sonnet", .init(input: 2, output: 10, cacheRead: 0.10)),
+        ("haiku", .init(input: 0.10, output: 0.50, cacheRead: 0.01, longPrompt: .init(input: 0.50, output: 2.50, cacheRead: 0.05, above: 100_000))),
+        ("astra", astra),
+        ("sol", sol),
+    ]
+
     /// An id the table does not know yet (a newer release) is priced as the newest model of
     /// its family; anything else (`<synthetic>`) is not a billed model.
     static func forModel(_ model: String) -> ModelPrice? {
         if let match = table.first(where: { model.hasPrefix($0.prefix) }) { return match.price }
-        let newest = [
-            "fable": "claude-fable-5-2", "mythos": "claude-mythos-5-2", "opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
-            "astra": "gpt-6.3-astra", "sol": "gpt-6.2-sol",
-        ]
-        guard let family = newest.first(where: { model.contains($0.key) }) else { return nil }
-        return table.first { $0.prefix == family.value }?.price
+        return newest.first(where: { model.contains($0.family) })?.price
     }
 }
 
@@ -243,11 +248,11 @@ public struct Spend: Equatable, Sendable {
     public var weekTokens: Int { days.reduce(0) { $0 + $1.tokens } }
 
     /// The strip reads Monday to Sunday whatever the locale's first weekday is.
-    public static var calendar: Calendar {
+    public static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.firstWeekday = 2
         return calendar
-    }
+    }()
 
     public static func weekStart(of date: Date) -> Date {
         calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
@@ -290,14 +295,16 @@ public actor SpendReader {
     private let codexSessions: URL
     private let grokSessions: URL
     private var weekStart: Date?
+    private var weekBoundaries: [Double] = []
     private var offsets: [String: UInt64] = [:]
     private var seen: Set<String> = []
     /// Claude and Codex, which only ever add.
     private var days: [Spend.Day] = SpendReader.emptyWeek
     private var codexFiles: [String: CodexFile] = [:]
     private var grokFiles: [String: GrokFile] = [:]
+    private let decoder = JSONDecoder()
 
-    private static let chunk = 4 * 1024 * 1024
+    private static let chunk = 256 * 1024
     private static let emptyWeek = Array(repeating: Spend.Day(), count: 7)
 
     /// Codex logs the session's running total, and often the same total twice, so a response
@@ -335,30 +342,31 @@ public actor SpendReader {
         // A new week starts from nothing; last week's files are skipped by date below.
         if start != weekStart {
             weekStart = start
+            weekBoundaries = Self.dayBoundaries(startingAt: start)
             offsets = [:]
             seen = []
             days = Self.emptyWeek
             codexFiles = [:]
             grokFiles = [:]
         }
+        let boundaries = weekBoundaries
         for root in claude {
-            forEachFile(in: root, named: { $0.pathExtension == "jsonl" }, since: start) { file, size in
-                append(file, size: size) { countClaude($0, since: start) }
+            forEachFile(in: root, named: { $0.pathExtension == "jsonl" }, since: start) { file, size, _ in
+                append(file, size: size) { countClaude($0, boundaries: boundaries) }
             }
         }
         if codex {
-            forEachFile(in: codexSessions, named: { $0.pathExtension == "jsonl" }, since: start) { file, size in
-                append(file, size: size, restarted: { codexFiles[file.path] = nil }) { countCodex($0, file: file.path, since: start) }
+            forEachFile(in: codexSessions, named: { $0.pathExtension == "jsonl" }, since: start) { file, size, _ in
+                append(file, size: size, restarted: { codexFiles[file.path] = nil }) { countCodex($0, file: file.path, boundaries: boundaries) }
             }
         }
         var week = days
         if grok {
             var found: [String: GrokFile] = [:]
-            forEachFile(in: grokSessions, named: { $0.lastPathComponent == "usage.json" }, since: start) { file, _ in
-                let modified = Self.modified(file) ?? .distantFuture
+            forEachFile(in: grokSessions, named: { $0.lastPathComponent == "usage.json" }, since: start) { file, _, modified in
                 found[file.path] =
                     grokFiles[file.path].flatMap { $0.modified == modified ? $0 : nil }
-                    ?? GrokFile(modified: modified, days: grokDays(file, since: start))
+                    ?? GrokFile(modified: modified, days: grokDays(file, boundaries: boundaries))
             }
             grokFiles = found
             for file in found.values { week = zip(week, file.days).map { Spend.Day(cost: $0.cost + $1.cost, tokens: $0.tokens + $1.tokens) } }
@@ -367,20 +375,21 @@ public actor SpendReader {
         return Spend(weekStart: start, days: week, today: min(max(today, 0), 6))
     }
 
-    private static func modified(_ file: URL) -> Date? {
-        try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
-
-    /// Every matching file under `root` touched this week, with its size.
-    private func forEachFile(in root: URL, named matches: (URL) -> Bool, since start: Date, _ body: (URL, UInt64) -> Void) {
+    /// Every matching file under `root` touched this week, with its size and modification date.
+    private func forEachFile(in root: URL, named matches: (URL) -> Bool, since start: Date, _ body: (URL, UInt64, Date) -> Void) {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return }
-        for case let file as URL in files where matches(file) {
-            guard let values = try? file.resourceValues(forKeys: Set(keys)),
-                let modified = values.contentModificationDate, modified >= start,
-                let size = values.fileSize.map(UInt64.init)
-            else { continue }
-            body(file, size)
+        autoreleasepool {
+            guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return }
+            while let file = autoreleasepool(invoking: { files.nextObject() as? URL }) {
+                guard matches(file) else { continue }
+                autoreleasepool {
+                    guard let values = try? file.resourceValues(forKeys: Set(keys)),
+                        let modified = values.contentModificationDate, modified >= start,
+                        let size = values.fileSize.map(UInt64.init)
+                    else { return }
+                    body(file, size, modified)
+                }
+            }
         }
     }
 
@@ -401,44 +410,62 @@ public actor SpendReader {
         try? handle.seek(toOffset: offset)
         var consumed = offset
         var pending = Data()
-        while let data = try? handle.read(upToCount: Self.chunk), !data.isEmpty {
-            pending.append(data)
-            var lineStart = pending.startIndex
-            while let newline = pending[lineStart...].firstIndex(of: 0x0A) {
-                line(pending[lineStart..<newline])
-                lineStart = pending.index(after: newline)
+        while true {
+            let keepGoing = autoreleasepool { () -> Bool in
+                guard let data = try? handle.read(upToCount: Self.chunk), !data.isEmpty else { return false }
+                pending.append(data)
+                var lineStart = pending.startIndex
+                while let newline = pending[lineStart...].firstIndex(of: 0x0A) {
+                    line(pending[lineStart..<newline])
+                    lineStart = pending.index(after: newline)
+                }
+                consumed += UInt64(lineStart - pending.startIndex)
+                if lineStart == pending.endIndex {
+                    pending.removeAll(keepingCapacity: true)
+                } else if lineStart > pending.startIndex {
+                    pending = Data(pending[lineStart...])
+                }
+                return true
             }
-            consumed += UInt64(lineStart - pending.startIndex)
-            pending = Data(pending[lineStart...])
+            if !keepGoing { break }
         }
         return consumed
     }
 
-    /// The day of the week `at` falls on, or nil outside it.
-    private static func day(_ at: Double, since start: Date) -> Int? {
-        guard at >= start.timeIntervalSince1970 else { return nil }
-        let day = Spend.calendar.dateComponents([.day], from: start, to: Date(timeIntervalSince1970: at)).day ?? 0
-        return (0..<7).contains(day) ? day : nil
+    /// Precomputed midnight boundaries for the 7 days of the week (DST-safe) so per-line day
+    /// classification avoids calling `Calendar.dateComponents` on every log entry.
+    private static func dayBoundaries(startingAt start: Date) -> [Double] {
+        (0...7).map { offset in
+            (Spend.calendar.date(byAdding: .day, value: offset, to: start) ?? start.addingTimeInterval(Double(offset) * 86_400))
+                .timeIntervalSince1970
+        }
     }
 
-    private func add(_ tokens: TokenCount, model: String, at: Double, since start: Date) {
-        guard let day = Self.day(at, since: start) else { return }
+    /// The day of the week `at` falls on, or nil outside it.
+    private static func day(_ at: Double, boundaries: [Double]) -> Int? {
+        guard at >= boundaries[0], at < boundaries[7] else { return nil }
+        for index in 0..<7 where at < boundaries[index + 1] { return index }
+        return nil
+    }
+
+    private func add(_ tokens: TokenCount, model: String, at: Double, boundaries: [Double]) {
+        guard let day = Self.day(at, boundaries: boundaries) else { return }
         days[day].cost += tokens.cost(model: model)
         days[day].tokens += tokens.total
     }
 
     /// The seen set keeps a response logged once per content block, or a rewritten file, from
     /// counting twice.
-    private func countClaude(_ line: Data, since start: Date) {
-        guard let response = LoggedResponse.parse(line), response.at >= start.timeIntervalSince1970,
+    private func countClaude(_ line: Data, boundaries: [Double]) {
+        guard let response = LoggedResponse.parse(line), response.at >= boundaries[0],
             seen.insert(response.key).inserted
         else { return }
-        add(response.tokens, model: response.model, at: response.at, since: start)
+        add(response.tokens, model: response.model, at: response.at, boundaries: boundaries)
     }
 
     /// Every line moves the running total, including last week's in a resumed session, so the
     /// first response this week counts only what it added.
-    private func countCodex(_ line: Data, file: String, since start: Date) {
+    private func countCodex(_ line: Data, file: String, boundaries: [Double]) {
         guard let parsed = CodexLogLine.parse(line) else { return }
         var state = codexFiles[file] ?? CodexFile()
         defer { codexFiles[file] = state }
@@ -448,15 +475,15 @@ public actor SpendReader {
         case .usage(let at, let total, let last):
             let grown = total - state.total
             state.total = total
-            add(grown.isNegative ? last : grown, model: state.model, at: at, since: start)
+            add(grown.isNegative ? last : grown, model: state.model, at: at, boundaries: boundaries)
         }
     }
 
-    private func grokDays(_ file: URL, since start: Date) -> [Spend.Day] {
+    private func grokDays(_ file: URL, boundaries: [Double]) -> [Spend.Day] {
         var week = Self.emptyWeek
-        guard let data = try? Data(contentsOf: file), let session = try? JSONDecoder().decode(GrokSessionUsage.self, from: data) else { return week }
+        guard let data = try? Data(contentsOf: file), let session = try? decoder.decode(GrokSessionUsage.self, from: data) else { return week }
         for turn in session.turns ?? [] {
-            guard let at = UsageParsing.epochSeconds(turn.endedAt), let day = Self.day(at, since: start) else { continue }
+            guard let at = UsageParsing.epochSeconds(turn.endedAt), let day = Self.day(at, boundaries: boundaries) else { continue }
             for (model, usage) in turn.modelUsage ?? [:] {
                 week[day].cost += usage.cost(model: model)
                 week[day].tokens += usage.tokens.total

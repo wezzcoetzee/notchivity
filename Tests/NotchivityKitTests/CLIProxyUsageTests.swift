@@ -130,7 +130,25 @@ private let proxyPayload = #"""
     }
 
     private struct LocalSource: UsageSource {
-        func fetch(previous: [AccountUsage]) async -> [AccountUsage] { [AccountUsage(id: "local", label: "local")] }
+        let id: String
+        init(id: String = "local") { self.id = id }
+        func fetch(previous: [AccountUsage]) async -> [AccountUsage] { [AccountUsage(id: id, label: id)] }
+    }
+
+    @Test func localSourcesFetchConcurrentlyWhilePreservingOrder() async {
+        let reader = UsageReader(
+            localSources: [LocalSource(id: "first"), LocalSource(id: "second"), LocalSource(id: "third")],
+            antigravity: AntigravityUsageSource(run: { nil }))
+        let readings = await reader.fetch(previous: [], config: Config())
+        #expect(readings.map(\.id) == ["first", "second", "third"])
+    }
+
+    @Test func networkSessionDisablesCachingAndCookies() {
+        let configuration = NetworkSession.shared.configuration
+        #expect(configuration.urlCache == nil)
+        #expect(configuration.httpCookieStorage == nil)
+        #expect(configuration.httpShouldSetCookies == false)
+        #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
     }
 }
 

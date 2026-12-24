@@ -199,6 +199,7 @@ final class SetupModel: ObservableObject {
     func pin(focusFirst: Bool) {
         pinned = true
         if focusFirst { focusFirstRow() }
+        startRechecking()
         Task {
             await run()
             if focusFirst { focusFirstRow() }
@@ -306,16 +307,28 @@ final class SetupModel: ObservableObject {
         demoFirstRun = true
     }
 
+    private var recheckTask: Task<Void, Never>?
+
     /// Keep rechecking while visible so fixes show up on their own. Until a clean pass has
     /// latched (skipped while failing, or an offline start with only warnings) it rechecks every
-    /// minute, so "N to set up" clears and the latch lands once things recover.
+    /// minute, so "N to set up" clears and the latch lands once things recover. Once setup has
+    /// passed and the checklist is closed, the loop exits instead of waking every 10 seconds.
     func startRechecking() {
-        Task {
+        guard recheckTask == nil else { return }
+        recheckTask = Task {
+            defer { recheckTask = nil }
             var lastRun = Date.distantPast
             while !Task.isCancelled {
-                if visible || (hasRun && !everPassed && Date().timeIntervalSince(lastRun) >= 60) {
+                if visible {
                     await run()
                     lastRun = Date()
+                } else if hasRun && !everPassed {
+                    if Date().timeIntervalSince(lastRun) >= 60 {
+                        await run()
+                        lastRun = Date()
+                    }
+                } else if everPassed {
+                    return
                 }
                 try? await Task.sleep(for: .seconds(Self.recheckInterval))
             }

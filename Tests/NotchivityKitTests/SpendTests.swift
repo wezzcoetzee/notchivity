@@ -186,6 +186,26 @@ private func write(_ text: String, to file: URL) throws {
         #expect(await SpendReader(home: temporaryHome(), environment: [:]).read() == nil)
     }
 
+    @Test func readerBucketsMultipleDaysAndHandlesMultiChunkFiles() async throws {
+        let home = temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let start = Spend.weekStart(of: Date())
+        let wednesday = try #require(Spend.calendar.date(byAdding: .day, value: 2, to: start))
+        let file = home.appendingPathComponent(".claude/projects/p/large.jsonl")
+        let filler = String(repeating: "{\"type\":\"progress\",\"data\":\"\(String(repeating: "x", count: 1000))\"}\n", count: 300)
+        let contents =
+            logLine(id: "mon", at: start.addingTimeInterval(3600)) + "\n"
+            + filler
+            + logLine(id: "wed", at: wednesday.addingTimeInterval(3600)) + "\n"
+        try write(contents, to: file)
+
+        let spend = try #require(await SpendReader(home: home, environment: [:]).read(now: wednesday.addingTimeInterval(7200)))
+        #expect(spend.days[0].tokens == 107_010)
+        #expect(spend.days[1].tokens == 0)
+        #expect(spend.days[2].tokens == 107_010)
+        #expect(spend.weekTokens == 2 * 107_010)
+    }
+
     @Test func alertsOnceWhenALimitIsCrossed() {
         let week = Spend.weekStart(of: Date())
         let before = spend(weekStart: week, today: 3, todayCost: 40, weekCost: 200)
