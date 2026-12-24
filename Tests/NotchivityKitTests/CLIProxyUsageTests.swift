@@ -103,7 +103,7 @@ private let proxyPayload = #"""
     }
 
     @Test func blankURLUsesLocalSourcesAndInvalidConfiguredURLNeverDoes() async {
-        let reader = UsageReader(localSources: [LocalSource()])
+        let reader = UsageReader(localSources: [LocalSource()], antigravity: AntigravityUsageSource(run: { nil }))
         for url in [nil, "", "  \n"] as [String?] {
             var config = Config()
             config.cliProxyURL = url

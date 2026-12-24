@@ -24,12 +24,12 @@ public struct AccountUsage: Equatable, Identifiable {
     /// The Claude sign-in's `CLAUDE_CONFIG_DIR`, so a fix opens Claude Code on the right account.
     public var configDirectory: String?
 
-    /// The setup fix for this account's failure, aimed at this account's sign-in. Codex and Grok
-    /// only record usage when their CLI runs, so any failure but a rate limit is fixed by opening it.
+    /// The setup fix for this account's failure, aimed at this account's sign-in. The other
+    /// tools read through their own CLI, so any failure but a rate limit is fixed by opening it.
     public var fix: SetupCheck.Fix? {
         if periodEnded { return .runInTerminal("grok") }
         if provider != .claude, let failure, failure != .http(429), failure != .keychain, failure != .unreachable {
-            return .runInTerminal(provider == .codex ? "codex" : "grok")
+            return .runInTerminal(provider.command)
         }
         guard case .openClaudeCode = failure?.fix else { return failure?.fix }
         return .openClaudeCode(configDirectory: configDirectory)
