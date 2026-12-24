@@ -98,11 +98,15 @@ final class AppModel: ObservableObject {
         Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
-                now = Date()
+                let tick = Date()
+                // Only bump @Published `now` while the panel is open (or once a minute when a
+                // collapsed reading can change with time), avoiding idle SwiftUI view tree
+                // invalidations every 15s while the notch is collapsed.
+                if panelOpen || shouldBumpNowWhileCollapsed(at: tick) { now = tick }
                 // The one usage poll: the interval, the quick retry for a transient failure, and a
                 // passed reset all come through here, so none of them waits for a hover. Not
                 // awaited, so a slow fetch never freezes the countdowns.
-                if usageIsStale || resetPassedSinceLastRead { Task { await refreshUsage() } }
+                if usageIsStale || resetPassedSinceLastRead(at: tick) { Task { await refreshUsage() } }
                 if spendIsStale { Task { await refreshSpend() } }
             }
         }
@@ -162,12 +166,18 @@ final class AppModel: ObservableObject {
         lastSpendAt = Date()
     }
 
-    /// A window's reset time fell between the last read and now, so the reading is known to be old.
-    private var resetPassedSinceLastRead: Bool {
+    /// A collapsed tab only changes with wall-clock time when a reading is old or disk-observed
+    /// (staleness threshold / reset crossing), and even then once a minute is plenty.
+    private func shouldBumpNowWhileCollapsed(at tick: Date) -> Bool {
+        tick.timeIntervalSince(now) >= 60 && accounts.contains { isOld($0) || $0.observedAt != nil }
+    }
+
+    /// A window's reset time fell between the last read and `tick`, so the reading is known to be old.
+    private func resetPassedSinceLastRead(at tick: Date) -> Bool {
         guard let last = lastUsageAt?.timeIntervalSince1970 else { return false }
-        let now = now.timeIntervalSince1970
+        let current = tick.timeIntervalSince1970
         return accounts.contains { account in
-            account.windows.contains { window in account.resetsAt(window).map { $0 > last && $0 <= now } ?? false }
+            account.windows.contains { window in account.resetsAt(window).map { $0 > last && $0 <= current } ?? false }
         }
     }
 
@@ -948,6 +958,23 @@ final class AppModel: ObservableObject {
         epoch.map { TimeFormatting.countdown(secondsRemaining: Int($0 - now.timeIntervalSince1970)) }
     }
 
+    private var resetFormattersLocale: Locale?
+    private var resetFormatters: [String: DateFormatter] = [:]
+
+    private func resetFormatter(template: String) -> DateFormatter {
+        let current = Locale.current
+        if resetFormattersLocale != current {
+            resetFormattersLocale = current
+            resetFormatters.removeAll()
+        }
+        if let cached = resetFormatters[template] { return cached }
+        let formatter = DateFormatter()
+        formatter.locale = current
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        resetFormatters[template] = formatter
+        return formatter
+    }
+
     /// Weekly resets are days away, so a weekday and time reads better than a countdown. A
     /// weekday is only unambiguous inside the coming week; a monthly reset further out gets a
     /// date ("26 Nov"), or "Fri" would read as this Friday.
@@ -956,12 +983,10 @@ final class AppModel: ObservableObject {
         let date = Date(timeIntervalSince1970: epoch)
         guard date > now else { return "now" }
         let ahead = date.timeIntervalSince(now)
-        let formatter = DateFormatter()
         // A bare time only for today; tomorrow 08:36 would read as a time already past. The
         // template follows the system's 12/24-hour setting.
-        formatter.setLocalizedDateFormatFromTemplate(
-            Calendar.current.isDateInToday(date) ? "jm" : ahead < 6 * 86_400 ? "EEEjm" : "dMMM")
-        return formatter.string(from: date)
+        let template = Calendar.current.isDateInToday(date) ? "jm" : ahead < 6 * 86_400 ? "EEEjm" : "dMMM"
+        return resetFormatter(template: template).string(from: date)
     }
 
     func age(_ date: Date) -> String {

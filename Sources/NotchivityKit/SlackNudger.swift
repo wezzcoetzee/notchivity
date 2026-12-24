@@ -58,15 +58,14 @@ public struct SlackNudger {
     }
 
     func postViaToken(_ text: String, channel: String, thread: String?, token: String) async throws -> String {
-        var request = URLRequest(url: URL(string: "https://slack.com/api/chat.postMessage")!)
+        var request = URLRequest(url: URL(string: "https://slack.com/api/chat.postMessage")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "POST"
-        request.timeoutInterval = 15
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["channel": channel, "text": text, "unfurl_links": false]
         if let thread { body["thread_ts"] = thread }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSession.shared.data(for: request)
         if (response as? HTTPURLResponse)?.statusCode == 429 { throw ShellError(description: "slack: ratelimited") }
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard json?["ok"] as? Bool == true, let ts = json?["ts"] as? String else {

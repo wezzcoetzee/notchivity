@@ -121,6 +121,18 @@ private func billingLine(
         #expect(try GrokUsageSource.newestReading(in: file)?.percentage == 64)
     }
 
+    @Test func chunkedReaderHandlesBillingLineAcrossChunkBoundaryAndWithoutTrailingNewline() throws {
+        let file = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // Place a billing line across the 256 KiB chunk boundary, and a newer one at EOF with no trailing newline.
+        var data = Data(repeating: UInt8(ascii: "a"), count: 256 * 1024 - 20)
+        data += Data("\n".utf8)
+        data += try billingLine(timestamp: "2026-10-20T10:00:00Z", percentage: 40) + Data("\n".utf8)
+        data += try billingLine(timestamp: "2026-10-20T12:00:00Z", percentage: 82)
+        try data.write(to: file)
+        #expect(try GrokUsageSource.newestReading(in: file)?.percentage == 82)
+    }
+
     @Test func unreadableLogRetainsTheLastValueWithAWarning() async throws {
         let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }

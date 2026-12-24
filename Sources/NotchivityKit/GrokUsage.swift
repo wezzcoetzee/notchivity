@@ -35,8 +35,11 @@ struct GrokReading: Equatable {
         }
     }
 
-    static func parse(_ line: Data) -> GrokReading? {
-        guard let entry = try? JSONDecoder().decode(Entry.self, from: line),
+    static let marker = Data("billing: fetched credits config".utf8)
+
+    static func parse(_ line: Data, decoder: JSONDecoder = JSONDecoder()) -> GrokReading? {
+        guard line.range(of: marker) != nil,
+            let entry = try? decoder.decode(Entry.self, from: line),
             entry.msg == "billing: fetched credits config",
             let observedAt = UsageParsing.epochSeconds(entry.ts)
         else { return nil }
@@ -124,6 +127,8 @@ public struct GrokUsageSource: UsageSource {
         return [result]
     }
 
+    private static let chunkBytes = 256 * 1024
+
     static func newestReading(in file: URL) throws -> GrokReading? {
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let handle = try FileHandle(forReadingFrom: file)
@@ -131,9 +136,47 @@ public struct GrokUsageSource: UsageSource {
         let end = try handle.seekToEnd()
         let offset = end > UInt64(maxLogBytes) ? end - UInt64(maxLogBytes) : 0
         try handle.seek(toOffset: offset)
-        let data = try handle.read(upToCount: maxLogBytes) ?? Data()
-        var lines = data.split(separator: UInt8(ascii: "\n"))
-        if offset > 0, !lines.isEmpty { lines.removeFirst() }
-        return lines.compactMap { GrokReading.parse(Data($0)) }.max { $0.observedAt < $1.observedAt }
+        let decoder = JSONDecoder()
+        var newest: GrokReading?
+        var pending = Data()
+        var skipFirstLine = offset > 0
+        var remaining = maxLogBytes
+
+        func inspect(_ slice: Data) {
+            guard slice.range(of: GrokReading.marker) != nil,
+                let reading = GrokReading.parse(Data(slice), decoder: decoder)
+            else { return }
+            if newest.map({ reading.observedAt > $0.observedAt }) ?? true {
+                newest = reading
+            }
+        }
+
+        while remaining > 0 {
+            let toRead = min(chunkBytes, remaining)
+            let chunk = try autoreleasepool { try handle.read(upToCount: toRead) }
+            guard let chunk, !chunk.isEmpty else { break }
+            remaining -= chunk.count
+            autoreleasepool {
+                pending.append(chunk)
+                var lineStart = pending.startIndex
+                while let newline = pending[lineStart...].firstIndex(of: UInt8(ascii: "\n")) {
+                    if skipFirstLine {
+                        skipFirstLine = false
+                    } else {
+                        inspect(pending[lineStart..<newline])
+                    }
+                    lineStart = pending.index(after: newline)
+                }
+                if lineStart == pending.endIndex {
+                    pending.removeAll(keepingCapacity: true)
+                } else if lineStart > pending.startIndex {
+                    pending = Data(pending[lineStart...])
+                }
+            }
+        }
+        if !skipFirstLine, !pending.isEmpty {
+            autoreleasepool { inspect(pending) }
+        }
+        return newest
     }
 }

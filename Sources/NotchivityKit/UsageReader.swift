@@ -22,8 +22,13 @@ public struct UsageReader {
         if config.usesCLIProxy {
             return await CLIProxyUsageSource(baseURL: config.cliProxyURL ?? "").fetch(previous: previous)
         }
-        var readings: [AccountUsage] = []
-        for source in localSources { readings += await source.fetch(previous: previous) }
-        return readings
+        return await withTaskGroup(of: (Int, [AccountUsage]).self) { group in
+            for (index, source) in localSources.enumerated() {
+                group.addTask { (index, await source.fetch(previous: previous)) }
+            }
+            var ordered = Array(repeating: [AccountUsage](), count: localSources.count)
+            for await (index, readings) in group { ordered[index] = readings }
+            return ordered.flatMap { $0 }
+        }
     }
 }

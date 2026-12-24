@@ -98,12 +98,11 @@ public struct UsageFetcher: UsageSource {
 
     public func usage(for account: ClaudeAccount) async throws -> AccountUsage {
         let token = try await accessToken(service: account.keychainService)
-        var request = URLRequest(url: Self.endpoint)
-        request.timeoutInterval = 30
+        var request = URLRequest(url: Self.endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw UsageError.http(status) }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw UsageError.unreadable }

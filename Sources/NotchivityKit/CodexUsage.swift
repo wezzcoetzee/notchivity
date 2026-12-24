@@ -9,10 +9,13 @@ struct CodexReading {
     let weeklyPct: Double?
     let weeklyResetsAt: Double?
 
+    static let marker = Data("\"rate_limits\"".utf8)
+
     /// Parses one rollout line, returning nil for the many lines that carry no rate limits.
     /// `primary` is the 5 hour window and `secondary` the 7 day one.
     static func parse(_ line: Data) -> CodexReading? {
-        guard let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+        guard line.range(of: marker) != nil,
+            let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             let payload = root["payload"] as? [String: Any],
             let limits = payload["rate_limits"] as? [String: Any]
         else { return nil }
@@ -123,8 +126,8 @@ public struct CodexUsageSource: UsageSource {
         var lines = data.split(separator: UInt8(ascii: "\n"))
         // Seeking mid-file lands inside a line; that fragment is not parseable JSON.
         if offset > 0, !lines.isEmpty { lines.removeFirst() }
-        for line in lines.reversed() {
-            if let reading = CodexReading.parse(Data(line)) { return reading }
+        for line in lines.reversed() where line.range(of: CodexReading.marker) != nil {
+            if let reading = autoreleasepool(invoking: { CodexReading.parse(Data(line)) }) { return reading }
         }
         return nil
     }

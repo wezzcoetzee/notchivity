@@ -1,7 +1,7 @@
 import Foundation
 
 /// One account's usage reading, with only the windows its provider exposes.
-public struct AccountUsage: Equatable, Identifiable {
+public struct AccountUsage: Equatable, Identifiable, Sendable {
     public var id: String
     public var label: String
     public var provider: UsageProvider
