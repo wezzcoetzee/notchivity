@@ -102,10 +102,10 @@ public struct SetupCheck: Identifiable, Equatable {
 
     public var blocking: Bool { required && status == .fail }
 
-    /// The command of a Codex or Grok row that has no reading yet, where "open codex" is the fix.
+    /// The command of a Codex, Grok or Antigravity row that has no reading yet, where "open codex" is the fix.
     public var unreadLocalTool: String? {
         guard status != .pass, case .runInTerminal(let command) = fix else { return nil }
-        return [UsageProvider.codex, .grok].contains { $0.rawValue == command } ? command : nil
+        return [UsageProvider.codex, .grok, .antigravity].contains { $0.command == command } ? command : nil
     }
 
     /// The row read aloud: title, state, then detail.
@@ -140,15 +140,17 @@ public struct SetupDoctor {
     func quotaChecks(usage: [AccountUsage]?, config: Config) async -> [SetupCheck] {
         if config.usesCLIProxy {
             let readings = if let usage { usage } else { await UsageReader().fetch(previous: [], config: config) }
-            return proxyChecks(readings)
+            let antigravity = await antigravityChecks(usage: readings.filter { $0.provider == .antigravity })
+            return proxyChecks(readings.filter { $0.provider != .antigravity }) + antigravity
         }
         async let claude = claudeChecks(usage: usage?.filter { $0.provider == .claude })
         async let codex = codexChecks(usage: usage?.filter { $0.provider == .codex })
         async let grok = grokChecks(usage: usage?.filter { $0.provider == .grok })
-        let results = await (claude, codex, grok)
-        // Claude is one provider of three: any Codex or Grok Build sign-in makes a missing Claude
-        // sign-in optional. While none of the three reads, Codex and Grok's own rows lead instead.
-        let others = results.1 + results.2
+        async let antigravity = antigravityChecks(usage: usage?.filter { $0.provider == .antigravity })
+        let results = await (claude, codex, grok, antigravity)
+        // Claude is one provider of several: any other sign-in makes a missing Claude sign-in
+        // optional. While none of them reads, the other providers' own rows lead instead.
+        let others = results.1 + results.2 + results.3
         let claudeMissing = results.0.contains { $0.id == "accounts" && $0.status == .fail }
         guard claudeMissing, !others.isEmpty else { return results.0 + others }
         let needsOthers = !others.contains { $0.status == .pass }
@@ -206,13 +208,18 @@ public struct SetupDoctor {
         return optionalUsageChecks(readings)
     }
 
+    func antigravityChecks(usage: [AccountUsage]?) async -> [SetupCheck] {
+        let readings = if let usage { usage } else { await AntigravityUsageSource().fetch(previous: []) }
+        return optionalUsageChecks(readings)
+    }
+
     private func optionalUsageChecks(_ readings: [AccountUsage]) -> [SetupCheck] {
         return readings.map { reading in
             SetupCheck(
-                id: "usage.\(reading.id)", title: "usage for \(reading.provider.name)",
+                id: "usage.\(reading.id)", title: "usage for \(reading.provider == .antigravity ? reading.displayLabel : reading.provider.name)",
                 status: reading.failure == nil ? .pass : .warn,
                 detail: "optional · " + (reading.failure?.description ?? usageDetail(reading)), required: false,
-                fix: reading.failure == nil ? nil : .runInTerminal(reading.provider.rawValue))
+                fix: reading.failure == nil ? nil : .runInTerminal(reading.provider.command))
         }
     }
 
@@ -348,7 +355,7 @@ extension SetupCheck {
             required: required, fix: installed ? .openClaudeCode() : .openClaudeCodePage)
     }
 
-    /// An optional Codex or Grok row promoted to required: a failure blocks and loses its "optional · ".
+    /// An optional provider row promoted to required: a failure blocks and loses its "optional · ".
     fileprivate var asRequired: SetupCheck {
         SetupCheck(
             id: id, title: title, status: status == .pass ? .pass : .fail,

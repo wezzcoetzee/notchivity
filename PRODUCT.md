@@ -14,7 +14,7 @@ Native SwiftUI app with an AppKit `NSPanel` over the notch, macOS 14+. Not one o
 
 ## Users
 
-Primary: one developer (Wesley) on macOS, working in an editor or terminal all day with several Claude Code accounts and a handful of open GitHub pull requests. The notch sits in peripheral vision. The job is a half-second glance: is anything on fire, how much Claude, Codex and Grok Build budget is left, when does it reset. Hovering is the main interaction; a click opens a PR and right-click does the rest. Everything else is passive.
+Primary: one developer (Wesley) on macOS, working in an editor or terminal all day with several Claude Code accounts and a handful of open GitHub pull requests. The notch sits in peripheral vision. The job is a half-second glance: is anything on fire, how much Claude, Codex, Grok Build and Antigravity budget is left, when does it reset. Hovering is the main interaction; a click opens a PR and right-click does the rest. Everything else is passive.
 
 Secondary: other developers with multiple coding-subscription accounts who install the open-source DMG from GitHub Releases. Defaults stay tuned to the primary user, but a stranger must be able to get from first launch to a working notch without reading source.
 
@@ -24,12 +24,12 @@ Notchivity turns the hardware notch into a status instrument for coding-subscrip
 
 ## Positioning
 
-The combination and the restraint together: every Claude, Codex and Grok Build account's budget and reset time, plus open PR health, in one notch that stays indistinguishable from the hardware until something matters. Usage trackers cover one provider or one account; notch apps are media players and widgets; PR trackers live in a menu bar or browser tab. None of them is silent by default.
+The combination and the restraint together: every Claude, Codex, Grok Build and Antigravity account's budget and reset time, plus open PR health, in one notch that stays indistinguishable from the hardware until something matters. Usage trackers cover one provider or one account; notch apps are media players and widgets; PR trackers live in a menu bar or browser tab. None of them is silent by default.
 
 ## Operating Context
 
 - MacBooks with a hardware notch, plus notch-less external displays where a small black tab stands in for the notch.
-- Claude Code accounts discovered locally via `CLAUDE_CONFIG_DIR`, Codex and Grok Build usage snapshots, or a remote CLI proxy as the quota source.
+- Claude Code accounts discovered locally via `CLAUDE_CONFIG_DIR`, Codex and Grok Build usage snapshots, or a remote CLI proxy as the quota source. Antigravity is read through its own CLI beside either.
 - GitHub via the user's existing `gh auth`; PRs are `is:pr is:open author:@me`.
 - Slack (bot token, or `claude -p` with a Slack MCP fallback) for review asks.
 - Distribution: open source, DMG and ZIP on GitHub Releases, ad-hoc signed, not notarized. First launch needs Open Anyway or clearing quarantine.
