@@ -20,7 +20,7 @@ enum Screenshots {
         let shots: [(name: String, view: AnyView, headline: String, subtitle: String, width: CGFloat)] = [
             (
                 "expanded", AnyView(panel(ExpandedView(model: demoModel(), geometry: expanded))),
-                "Your limits and PRs, in the notch", "Claude, Codex and Grok usage and spend beside every open pull request", 1000
+                "Your limits and PRs, in the notch", "Claude, Codex and Grok usage and spend above every open pull request", 1000
             ),
             (
                 "peek", AnyView(peekStack(peeks)),
