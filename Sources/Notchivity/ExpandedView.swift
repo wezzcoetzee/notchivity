@@ -1,7 +1,7 @@
 import NotchivityKit
 import SwiftUI
 
-/// Hover state: accounts on the left, open PRs on the right.
+/// Hover state: account rings and spend above a full-width pull request list.
 struct ExpandedView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var geometry: NotchGeometry
@@ -19,22 +19,16 @@ struct ExpandedView: View {
     static let rowHeight: CGFloat = 43
     /// How far row hover and selection fills reach past the text column, so text never touches their edge.
     static let rowInset: CGFloat = 8
-    /// From a section title to its first line of text, a row's or a status line's, so first lines
-    /// sit level across the columns whatever state each is in.
-    static let firstLineTop: CGFloat = 6
+    static let panelWidth: CGFloat = 674
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            // Top-leading so a short column (loading, empty, error) stays where the full one would be.
-            HStack(alignment: .top, spacing: 22) {
-                usage.frame(width: 230, alignment: .topLeading)
-                prs.frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 14)
+            usage.padding(.horizontal, 22).padding(.bottom, 15)
+            prs.padding(.horizontal, 24).padding(.bottom, 15)
         }
-        .frame(width: Self.width)
+        .frame(width: Self.panelWidth)
+        .background { Aurora.backdrop.padding(.top, geometry.notchHeight) }
     }
 
     /// Faults live here, once, so the columns stay readings; one fault shows its own fix, several
@@ -47,7 +41,7 @@ struct ExpandedView: View {
     /// before its reason; "refreshing…" stands in for either while a refresh asked for with R or
     /// Refresh Now is in flight. A notice ("opened web#318") gives way before a fault does.
     private var header: some View {
-        let side = geometry.isFake ? .infinity : (Self.width - 36 - geometry.notchWidth) / 2 - 8
+        let side = geometry.isFake ? .infinity : (Self.panelWidth - 44 - geometry.notchWidth) / 2 - 8
         return HStack(spacing: 0) {
             // The first-seen slot carries state, not identity: the worst thing right now in its
             // lamp colour, empty when calm. The login is the slot's tooltip.
@@ -71,13 +65,18 @@ struct ExpandedView: View {
                 } else if setup.headlineNeedsLook {
                     headerLink("setup", action: setup.pin).layoutPriority(1)
                 }
-                headerLink("settings") { SettingsWindowController.shared.show(model: model) }.layoutPriority(1)
+                Button {
+                    SettingsWindowController.shared.show(model: model)
+                } label: {
+                    Image(systemName: "gearshape").font(.system(size: 14)).panelHitTarget()
+                }
+                .buttonStyle(.plain).help("Settings").accessibilityLabel("Settings").layoutPriority(1)
             }
             .frame(maxWidth: side, alignment: .trailing)
         }
         .font(.detail)
-        .foregroundStyle(Color.dim)
-        .padding(.horizontal, 18)
+        .foregroundStyle(Aurora.secondary)
+        .padding(.horizontal, 22)
         .frame(height: geometry.notchHeight)
         .padding(.bottom, 8)
     }
@@ -111,12 +110,12 @@ struct ExpandedView: View {
     private func worstSlot(side: CGFloat) -> some View {
         let worst = model.worstItem
         // The words take the lamp; the separator stays dim, as everywhere else in the notch.
-        let tone = worst.map { Color($0.tone) } ?? Color.dim
+        let tone = worst.map { Aurora.status($0.tone) } ?? Color.dim
         let parts = (worst?.text ?? "").components(separatedBy: " · ")
         let label = Dotted {
             Text(parts[0]).layoutPriority(1)
             if parts.count > 1 {
-                Text(parts.dropFirst().joined(separator: " · ")).truncationMode(worst?.url == nil ? .tail : .middle)
+                Text(parts.dropFirst().joined(separator: " · ")).foregroundStyle(Aurora.secondary).truncationMode(worst?.url == nil ? .tail : .middle)
             }
         }
         .font(.body).foregroundStyle(tone).lineLimit(1)
@@ -142,58 +141,63 @@ struct ExpandedView: View {
 
     // MARK: Usage
 
-    /// Spacing 0 like the PR column, so empty-state lines and first rows line up across columns.
     private var usage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionTitle("Usage")
-            if model.accounts.isEmpty {
-                Group {
-                    if model.lastUsageAt == nil {
-                        Text("loading…").font(.body)
-                    } else {
-                        Dotted {
+        let accounts = model.panelAccounts
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 14) {
+                if accounts.isEmpty {
+                    Dotted {
+                        if model.lastUsageAt == nil {
+                            Text("loading…")
+                        } else {
                             Text("no accounts found")
-                            headerLink("setup", action: model.setup.pin)
+                            headerLink("setup", action: setup.pin)
                         }
-                        .font(.detail)
                     }
+                    .font(.body).foregroundStyle(Aurora.secondary).frame(maxWidth: .infinity)
+                } else if accounts.count > 4 {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            ForEach(accounts) { accountRow($0).frame(width: 98) }
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 0) { ForEach(accounts) { accountRow($0) } }
                 }
-                .foregroundStyle(Color.dim)
-                // An account block's padding, so SPEND sits at its usual distance below.
-                .padding(.top, Self.firstLineTop)
-                .padding(.bottom, 6)
+                if let spend = model.spend {
+                    SpendView(spend: spend, dailyLimit: settings.dailySpendLimit, weeklyLimit: settings.weeklySpendLimit)
+                } else if model.lastSpendAt == nil {
+                    SpendView.loading
+                }
             }
-            ForEach(model.panelAccounts) { account in
-                accountRow(account)
-            }
-            if let spend = model.spend {
-                SpendView(spend: spend, dailyLimit: settings.dailySpendLimit, weeklyLimit: settings.weeklySpendLimit)
-            } else if model.lastSpendAt == nil {
-                SpendView.loading
+            // Give remedies the full width so long account names cannot hide the action.
+            ForEach(accounts) { account in
+                let warning = model.usageWarning(account)
+                if let reason = warning ?? model.staleness(account) {
+                    Dotted {
+                        Text([account.displayLabel, model.twin(account)].compactMap { $0 }.joined(separator: " ")).lineLimit(1)
+                        Text(reason).help(account.failure?.description ?? reason)
+                        if warning != nil || account.periodEnded, let fix = account.fix {
+                            FixLink(fix: fix, setup: setup).layoutPriority(1)
+                        }
+                    }
+                    .font(.detail).foregroundStyle(Aurora.secondary)
+                }
             }
         }
     }
 
     private typealias Reading = (window: AccountUsage.Window, pct: Double?)
 
-    /// One account: its name and lead percentage on one line, the lead window's bar under them
-    /// at full column width with any other window as a thin line beneath, then the summary.
-    /// The lead is the session unless another window has reached amber and is fuller.
     private func accountRow(_ account: AccountUsage) -> some View {
         let readings: [Reading] = account.windows.map { ($0, model.displayPct(account, $0)) }
-        let leadWindow = model.leadWindow(account)
-        let lead = readings.first { $0.window == leadWindow } ?? readings[0]
-        // At 75% or more the reset is the answer, so it moves up beside the name at body size.
-        let resetUp = urgent(lead) ? resetText(account, lead.window) : nil
-        // The reset moves up only if it fits whole beside the name; otherwise it stays on the
-        // line below, rather than either one being cut to nothing.
-        return ViewThatFits(in: .horizontal) {
-            accountBlock(account, readings: readings, lead: lead, resetUp: resetUp)
-            if resetUp != nil { accountBlock(account, readings: readings, lead: lead, resetUp: nil) }
-        }
-        // The first label sits level with the first PR title beside it.
-        .padding(.top, Self.firstLineTop)
-        .padding(.bottom, 6)
+        let lead = model.leadWindow(account)
+        return UsageRing(
+            account: account, lead: lead, percentage: model.displayPct(account, lead),
+            alternate: readings.first { $0.window != lead }?.pct, reset: reset(account, lead),
+            twin: model.twin(account), old: model.isOld(account)
+        )
         .help(([accountName(account)] + readings.map { describe(account, $0) }).joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
@@ -207,72 +211,8 @@ struct ExpandedView: View {
         }
     }
 
-    private func accountBlock(_ account: AccountUsage, readings: [Reading], lead: Reading, resetUp: String?) -> some View {
-        let old = model.isOld(account)
-        let rest = readings.filter { $0.window != lead.window }
-        let unread = readings.allSatisfy { $0.pct == nil }
-        let warning = model.usageWarning(account)
-        let reason = warning ?? model.staleness(account)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Dotted {
-                    Text(account.displayLabel).lineLimit(1).truncationMode(.tail)
-                    // Two accounts with one name ("Codex", "Codex") need telling apart at a glance.
-                    if let twin = model.twin(account) { Text(twin).font(.detail).foregroundStyle(Color.dim) }
-                    if let resetUp { Text(resetUp).fontWeight(.regular).lineLimit(1) }
-                }
-                Spacer(minLength: 8)
-                Text(lead.pct.map { "\(Int($0))%" } ?? "?")
-                    .foregroundStyle(lead.pct.map { Color.usage($0, old: old) } ?? .dim)
-                    // The reading never gives way to the name or the reset.
-                    .fixedSize()
-            }
-            .font(.body)
-            // No reading at all: no bar, which an empty track would make read as 0%.
-            if !unread {
-                VStack(spacing: 3) {
-                    Bar(pct: lead.pct, old: old)
-                    ForEach(rest, id: \.window) { Bar(pct: $0.pct, height: 2, old: old, quiet: true) }
-                }
-            }
-            // An account with nothing to read only needs the reason.
-            if !unread, let line = summary(account, lead: lead, rest: rest, old: old, withReset: resetUp == nil) { subLine(line) }
-            if let reason {
-                Dotted {
-                    subLine(Text(reason)).help(account.failure?.description ?? reason)
-                    if warning != nil || account.periodEnded, let fix = account.fix { FixLink(fix: fix, setup: model.setup) }
-                }
-                .font(.detail)
-            }
-        }
-    }
-
-    /// At 75% or more the lead's reset is the answer, so it reads in white wherever it sits.
-    private func urgent(_ lead: Reading) -> Bool { (lead.pct ?? 0) >= 75 }
-
-    /// "resets 2h 14m · week 61%". A non-session lead names itself; an urgent lead's reset that
-    /// did not fit on the name line stays white here; another window turns amber or red here
-    /// once its line does.
-    private func summary(_ account: AccountUsage, lead: Reading, rest: [Reading], old: Bool, withReset: Bool) -> Text? {
-        let reset = withReset ? resetText(account, lead.window) : nil
-        var parts = [reset.map { urgent(lead) ? Text($0).foregroundStyle(.white) : Text($0) }].compactMap { $0 }
-        parts += rest.map { reading in
-            let text = Text("\(reading.window.label) \(reading.pct.map { "\(Int($0))%" } ?? "?")")
-            guard let pct = reading.pct, pct >= 75 else { return text }
-            return text.foregroundStyle(Color.usage(pct, old: old))
-        }
-        guard let first = parts.first else { return nil }
-        return parts.dropFirst().reduce(first) { $0 + Text(" · ") + $1 }
-    }
-
     private func reset(_ account: AccountUsage, _ window: AccountUsage.Window) -> String? {
         window == .session ? model.countdown(account.resetsAt(window)) : model.resetDay(account.resetsAt(window))
-    }
-
-    /// The one form of a lead's reset, on the name line or the sub-line: "resets 2h 14m", or
-    /// "week resets Sun 13:45" when the lead is not the session.
-    private func resetText(_ account: AccountUsage, _ window: AccountUsage.Window) -> String? {
-        reset(account, window).map { (window == .session ? "" : "\(window.label) ") + "resets \($0)" }
     }
 
     /// A renamed account keeps its provider in the tooltip and VoiceOver, so "Work" still says what it is.
@@ -287,10 +227,6 @@ struct ExpandedView: View {
         return ["\(reading.window.label) \(used)", reset].compactMap { $0 }.joined(separator: spoken ? ", " : " · ")
     }
 
-    private func subLine(_ text: Text) -> some View {
-        text.font(.detail).foregroundStyle(Color.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-    }
-
     // MARK: PRs
 
     private var prs: some View {
@@ -299,42 +235,37 @@ struct ExpandedView: View {
         let overflowing = all.count > limit
         let slack = model.slackConfigured
         return VStack(alignment: .leading, spacing: 0) {
-            // The plain title sizes the row, so the stale suffix can never push the first PR down;
-            // the overlay sits on its baseline, so the title stays level with USAGE.
-            SectionTitle("Open PRs").hidden().accessibilityHidden(true)
-                .overlay(alignment: Alignment(horizontal: .leading, vertical: .firstTextBaseline)) {
-                    Dotted {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            SectionTitle("Open PRs")
-                            // Only a real, non-zero count: before the first fetch or beside an error "0" would be
-                            // a false reading, and an empty list already says "nothing open".
-                            if model.lastPRsAt != nil, !all.isEmpty {
-                                Text(model.prs.count >= PRFetcher.pageSize ? "\(all.count)+" : "\(all.count)").font(.label).foregroundStyle(Color.dim)
-                            }
-                        }
-                        // The last refresh failed, so these rows are as old as the last good one.
-                        if model.prError != nil, !all.isEmpty, let at = model.lastPRsAt {
-                            Text("as of \(model.age(at)) ago").font(.detail).foregroundStyle(Color.dim)
-                            if let fix = model.prFix { FixLink(fix: fix, setup: model.setup) }
-                        }
-                    }
-                    .font(.detail)
-                    .fixedSize()
+            HStack(spacing: 6) {
+                Text("Open pull requests").foregroundStyle(.white).font(.title).accessibilityAddTraits(.isHeader)
+                if model.lastPRsAt != nil, !all.isEmpty {
+                    Text(model.prs.count >= PRFetcher.pageSize ? "\(all.count)+" : "\(all.count)")
                 }
+                Spacer()
+                if model.prError != nil, !all.isEmpty, let at = model.lastPRsAt {
+                    Text("as of \(model.age(at)) ago")
+                    if let fix = model.prFix { FixLink(fix: fix, setup: model.setup) }
+                } else {
+                    let count = all.filter { $0.category == .failing || $0.category == .needsAction }.count
+                    if count > 0 { Text(count == 1 ? "1 needs attention" : "\(count) need attention") }
+                }
+            }
+            .font(.detail).foregroundStyle(Aurora.secondary)
+            .padding(.top, 12).padding(.bottom, 6)
+            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.09)).frame(height: 1) }
             if all.isEmpty {
                 Group {
                     // A status line, like "as of…", so it matches its fix link's size.
                     if let error = model.prError {
                         Dotted {
-                            Text(error).foregroundStyle(Color.dim)
+                            Text(error).foregroundStyle(Aurora.secondary)
                             if let fix = model.prFix { FixLink(fix: fix, setup: model.setup) }
                         }
                         .font(.detail)
                     } else {
-                        Text(model.lastPRsAt == nil ? "loading…" : "nothing open").font(.body).foregroundStyle(Color.dim)
+                        Text(model.lastPRsAt == nil ? "loading…" : "nothing open").font(.body).foregroundStyle(Aurora.secondary)
                     }
                 }
-                .padding(.top, Self.firstLineTop)
+                .padding(.top, 6)
             }
             switch settings.overflow {
             case .scroll where overflowing:
@@ -351,16 +282,16 @@ struct ExpandedView: View {
             }
             if let pending = model.pendingAsk {
                 Dotted {
-                    Text("asking for review of \(pending.count == 1 ? pending[0].shortRef : plural(pending.count, "PR"))").foregroundStyle(Color.dim)
+                    Text("asking for review of \(pending.count == 1 ? pending[0].shortRef : plural(pending.count, "PR"))").foregroundStyle(Aurora.secondary)
                     Button("undo") { model.undoAsk() }.buttonStyle(.plain).panelHitTarget()
                 }
                 .modifier(LinkStyle())
             } else if let status = model.slackStatus {
                 Dotted {
-                    Text(status.text).foregroundStyle(Color.dim)
+                    Text(status.text).foregroundStyle(Aurora.secondary)
                     if let fix = status.fix { FixLink(fix: fix, setup: model.setup) }
                     if status.posting, model.askCancellable {
-                        Button("cancel", action: model.cancelAsk).buttonStyle(.plain).panelHitTarget().foregroundStyle(Color.dim)
+                        Button("cancel", action: model.cancelAsk).buttonStyle(.plain).panelHitTarget().foregroundStyle(Aurora.secondary)
                     }
                 }
                 .help(status.help ?? "")
@@ -410,7 +341,7 @@ struct ExpandedView: View {
     /// A dim line under the list that wraps like any dotted line, read by VoiceOver as one list.
     private func legend(_ items: [String]) -> some View {
         Dotted(wraps: true) { ForEach(items, id: \.self) { Text($0) } }
-            .font(.detail).foregroundStyle(Color.dim)
+            .font(.detail).foregroundStyle(Aurora.secondary)
             .padding(.top, 8)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(items.joined(separator: ", "))
@@ -419,12 +350,12 @@ struct ExpandedView: View {
     private var selectionLine: some View {
         Dotted {
             Button("ask for review in Slack") { model.askForReviewOfSelection() }.buttonStyle(.plain).panelHitTarget()
-            Text("\(model.selectedPRs.count) selected").foregroundStyle(Color.dim)
+            Text("\(model.selectedPRs.count) selected").foregroundStyle(Aurora.secondary)
             Button("clear") { model.clearSelection() }.buttonStyle(.plain).panelHitTarget()
         }
     }
 
-    /// Two thirds of a row peek out at the bottom, cut through its ref line, so the list reads as
+    /// Two thirds of a row peek out at the bottom, so the list reads as
     /// scrollable rather than complete; a hairline closes it instead of a fade. The inset keeps
     /// row fills from being clipped by the scroll view.
     private func scrollingRows(_ prs: [PullRequest], visible: Int, slack: Bool) -> some View {
@@ -437,7 +368,7 @@ struct ExpandedView: View {
             .onChange(of: model.scrollTarget) { _, id in if let id { proxy.scrollTo(id) } }
         }
         .padding(.horizontal, -Self.rowInset)
-        .frame(height: (CGFloat(visible) + 0.65) * Self.rowHeight)
+        .frame(height: (CGFloat(visible) + 0.65) * PRRow.height)
         .overlay(alignment: .bottom) { Rectangle().fill(Color.rule).frame(height: 1) }
     }
 
@@ -448,8 +379,8 @@ struct ExpandedView: View {
     /// or past 60% of the screen; beyond that it scrolls.
     private var rowsThatFit: Int {
         let screen = geometry.screenHeight * 0.6
-        let window = NotchWindowController.windowSize.height - 140
-        return min(Self.viewAllCap, Int(min(screen, window) / Self.rowHeight))
+        let window = NotchWindowController.windowSize.height - 320
+        return min(Self.viewAllCap, Int(min(screen, window) / PRRow.height))
     }
 
     private func rows(_ prs: [PullRequest], slack: Bool) -> some View {
@@ -477,7 +408,7 @@ struct ExpandedView: View {
             .joined(separator: ", ")
         return Dotted {
             Button("view all \(hidden.count + settings.rowsBeforeOverflow)") { model.showAllPRs = true }.buttonStyle(.plain).panelHitTarget()
-            Text("\(summary) hidden").foregroundStyle(Color.dim)
+            Text("\(summary) hidden").foregroundStyle(Aurora.secondary)
         }
         .modifier(LinkStyle())
     }
@@ -544,44 +475,59 @@ struct PRRow: View {
     /// with every flag set still leaves room for its title. The tooltip lists them all.
     private static let shownFlags = 2
 
+    static let height: CGFloat = 36
+
+    private var indicator: (symbol: String, tint: Color) {
+        if pr.idleDraft { return ("pencil", Aurora.secondary) }
+        switch pr.category {
+        case .failing: return ("xmark", Aurora.coral)
+        case .needsAction: return ("exclamationmark", Aurora.amber)
+        case .ready: return ("checkmark", Aurora.status(.good))
+        case .awaitingReview: return ("clock", Aurora.status(.waiting))
+        }
+    }
+
     var body: some View {
         let shown = pr.flags.prefix(Self.shownFlags)
         let hidden = pr.flags.count - shown.count
-        let dim = focused || selected ? Color.dimOnFill : Color.dim
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Dot(color: .dot(for: pr), size: 8)
-                // Selection is marked on the dot, not only by a fill a few percent off the hover one.
-                .overlay { if selected { Circle().strokeBorder(Color.white, lineWidth: 1.5).frame(width: 15, height: 15) } }
-                .offset(y: 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(pr.title).font(.bodyStrong).lineLimit(1).truncationMode(.tail)
-                Text(pr.shortRef).font(.detail).foregroundStyle(dim).lineLimit(1).truncationMode(.middle)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 8)
+        let dim = Aurora.secondary
+        let (symbol, tint) = indicator
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 10, weight: .bold))
+                .foregroundStyle(tint).frame(width: 18, height: 18)
+                .background(tint.opacity(0.15), in: Circle())
+                .overlay { if selected { Circle().strokeBorder(Color.white, lineWidth: 1.5) } }
+            Text(pr.shortRef).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(dim)
+                .lineLimit(1).truncationMode(.middle).frame(width: 100, alignment: .leading)
+            Text(pr.title).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.offset) { index, flag in
                     if index > 0 { Text(" · ").foregroundStyle(dim) }
-                    Text(flag.text).foregroundStyle(Color(flag.tone))
+                    Text(flag.text).foregroundStyle(Aurora.status(flag.tone))
                 }
                 if hidden > 0 { Text(" · +\(hidden)").foregroundStyle(dim) }
                 if let age {
-                    if !shown.isEmpty { Text(" · ").foregroundStyle(dim) }
+
                     // Ages right-align in a slot as wide as "88m", so the flags line up down the list.
                     ZStack(alignment: .trailing) {
-                        Text("88m").hidden()
-                        Text(age).foregroundStyle(dim)
+                        Text("88m").hidden().padding(.leading, 10)
+                        if focused && !keyboard {
+                            Image(systemName: "arrow.up.right")
+                        } else {
+                            Text(age).foregroundStyle(dim)
+                        }
                     }
                 }
             }
-            .font(.detail)
+            .font(.system(size: 12).monospacedDigit())
             .fixedSize()
         }
-        .padding(.vertical, 5)
         .padding(.horizontal, ExpandedView.rowInset)
-        .frame(height: ExpandedView.rowHeight)
+        .frame(height: Self.height)
         .modifier(RowHighlight(focused: focused, keyboard: keyboard, selected: selected))
-        .overlay(alignment: .top) { Rectangle().fill(Color.rule).frame(height: 1).padding(.horizontal, ExpandedView.rowInset) }
+        .background(pr.category == .failing ? Aurora.coral.opacity(0.07) : .clear)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
         .padding(.horizontal, -ExpandedView.rowInset)
         .contentShape(Rectangle())
         .onHover(perform: hover)
@@ -616,7 +562,7 @@ struct PRRow: View {
     private var hint: String {
         let gestures = ["click to open"] + (slack ? ["cmd-click to select"] : []) + ["right-click for more"]
         let flags = pr.flags.isEmpty ? [] : [pr.flags.map(\.text).joined(separator: " · ")]
-        return ([pr.title] + flags + [gestures.joined(separator: " · ")]).joined(separator: "\n")
+        return ([pr.title, pr.shortRef] + flags + [gestures.joined(separator: " · ")]).joined(separator: "\n")
     }
 
     private func open() {

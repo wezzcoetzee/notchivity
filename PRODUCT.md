@@ -38,7 +38,7 @@ The combination and the restraint together: every Claude, Codex, Grok Build and 
 
 Durable features future work must preserve:
 
-- Three notch states: **collapsed** (matches the hardware notch), **peek** (one line for ~3 s after an event), **expanded** (while hovered: accounts and usage windows left, then this week's spend, PRs grouped failing → needs action → ready → awaiting review right).
+- Three notch states: **collapsed** (matches the hardware notch), **peek** (one line for ~3 s after an event), **expanded** (usage rings and weekly spend above PRs grouped failing → needs action → ready → awaiting review).
 - **Spend:** Claude Code, Codex and Grok Build tokens from their local session logs priced at API list prices, today and this week with a bar per day, plus optional daily and weekly limits that alert once per crossing.
 - **Slack review asks:** right-click a PR or cmd-click several to ask for review in one Slack message; later asks post a reminder in the same thread. "Ask for review" is the one name for this everywhere.
 - **External display tab:** usage % with underline and failing / needs-action counts or dots on notch-less screens, configurable per display.
@@ -64,7 +64,7 @@ References: Raycast and Linear for type scale and hairline rules; macOS Control 
 ## Anti-references
 
 - boringNotch and Dynamic Island clones: no media player, no bouncy island physics, no glassy or blurred chrome.
-- Dashboard SaaS: no cards, no hero metrics, no gradient accents, no pill badges, no decorative icons.
+- Keep the expanded panel focused on usage, spend and PRs. Reserve the static Aurora gradients for the area below the camera.
 - Notification spam: never repeat an event, never peek on the first fetch after launch.
 
 ## Evidence on Hand
@@ -85,9 +85,9 @@ Absent, do not fabricate: user counts, download numbers, testimonials, press, Ap
 ## Design Principles
 
 1. **Silence is the default.** The collapsed notch is indistinguishable from the hardware notch. Anything visible in the collapsed state must justify itself as urgent.
-2. **Colour is a signal, not decoration.** Red, amber, green, and blue mean failing, needs action, ready, and awaiting review; violet marks notices (merged, limit reset) and blue doubles as the link colour. Nothing else is coloured. White is the neutral for text and for usage under 75%.
+2. **Colour is a signal, not decoration.** Red, amber, green, and blue mean failing, needs action, ready, and awaiting review; violet marks notices (merged, limit reset) and blue doubles as the link colour. Below 75%, ring colours identify providers. Amber and red take priority at higher usage.
 3. **One glance, one answer.** Every state (collapsed, peek, expanded) answers a single question and stops. Density is welcome; decoration is not.
-4. **Match the hardware.** True black backgrounds, corner radii that continue the notch curve, and expansion that grows from the notch rather than appearing beside it. The notch is physically black, so the app is too.
+4. **Match the hardware.** True black along the bezel, corner radii that continue the notch curve, and expansion that grows from the notch rather than appearing beside it.
 5. **Act from where you are.** Click a row to open the PR, right-click for the rest. No navigation, no modals inside the notch; the Settings window is the only separate surface.
 
 ## Accessibility & Inclusion
