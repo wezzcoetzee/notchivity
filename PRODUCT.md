@@ -70,7 +70,7 @@ References: Raycast and Linear for type scale and hairline rules; macOS Control 
 ## Evidence on Hand
 
 - `screenshots/framed/` (expanded, peek, nudge, tab, setup) at 2880×1800 with headlines, and `screenshots/raw/` bare views. Rendered from real SwiftUI views with fixed sample data via `--screenshots`.
-- `--gallery <dir>` renders every state (loading, empty, errors, selection, overflow, setup, tab modes, peeks, each Settings tab) for design review.
+- `--gallery <dir>` renders every state (loading, empty, errors, selection, overflow, setup, tab modes, peeks, each Settings section) for design review.
 - `ux-review/report.html`: an earlier UX review.
 - `AppIcon.png`, drawn by `scripts/draw-icon.swift`.
 

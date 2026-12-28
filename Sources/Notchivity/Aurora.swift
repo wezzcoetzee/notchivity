@@ -1,7 +1,7 @@
 import NotchivityKit
 import SwiftUI
 
-/// Local to the expanded panel. The top edge still meets a black hardware notch.
+/// Shared palette for the expanded panel and Settings.
 enum Aurora {
     static let secondary = Color(white: 0.73)
     static let mint = Color(red: 0.45, green: 0.94, blue: 0.84)

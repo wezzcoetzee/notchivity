@@ -73,17 +73,15 @@ A transient failure (expired token, network, server error) retries after a minut
 
 ## Settings
 
-"settings" in the expanded header, ⌘, from the keyboard, or the right-click menu opens a standard Settings window.
+Open Settings with the gear in the expanded header, ⌘, or the right-click menu. Choose a section in the sidebar or press ⌘1 through ⌘5. ⌘W closes the window.
 
-| Tab | Settings |
+| Sidebar | Settings |
 |---|---|
 | General | Launch at login (needs the app in /Applications, said in amber; "could not change login item" shows briefly if macOS refuses), the Setup check row with the checklist's own headline ("N to set up", "N to fix", "setup done", or "setup done · 2 optional off") and "show" (it always shows the headline, "running checks…" before the first checks finish), version, quit |
-| PRs | Category order (drag, ⌥←/⌥→ on a focused chip, or right-click a chip for Move Left / Move Right), overflow mode (view all or scroll), rows before overflow, hide drafts, show age, and the Slack channel and bot token under "Ask for review in Slack", with a note under them saying how an ask posts ("posts through Claude Code · then ⌘-click PRs, or right-click one", "bot token · …", or an amber warning) (saved as you type, on Return, focus loss, tab switch, window close or quit; a saved channel that is not an ID shows a "not a channel ID" hint) |
+| PRs | Category order (read left to right from the top left; drag, press ⌥←/⌥→ on a focused category, or right-click for Move earlier / Move later), Long lists (View all or Scroll), Visible rows, hide drafts, show age, and the Slack channel and bot token under "Ask for review in Slack", with a note under them saying how an ask posts ("posts through Claude Code · ⌘-click several PRs or right-click one to ask for review.", "bot token · …", or an amber warning) (saved as you type, on Return, focus loss, section switch, window close or quit; a saved channel that is not an ID shows a "not a channel ID" hint) |
 | Usage | Quota source (accounts on this Mac or CLI proxy), refresh interval, "Notify when usage crosses" thresholds (an added percentage commits on Return or focus loss), "Notify when spend crosses" percentages (disabled until a daily or weekly limit is set) with daily and weekly spend limits (whole dollars; ",", "_" and spaces are ignored), account names |
 | Notifications | Peek on or off, peek duration, a Permission row while macOS has not allowed notifications ("not allowed yet · allow notifications" or "denied · open System Settings") and when the app is outside /Applications, per-event Notification Center toggles grouped under "PRs", "Usage and spend" and "Faults" ("Usage alert", "Spend alert", …), disabled until notifications are allowed |
 | Displays | Hover delay, the ⌃⌥N shortcut on or off, show on external displays (a black tab at the top centre of notch-less screens), what the tab shows (usage on or off and for which account, PR indicator as counts, dots or nothing; up to 8 dots, past 8 it shows 7 plus a dim "+N") |
-
-Cmd-1 to Cmd-5 switch tabs; Cmd-W closes the window. Each tab sizes the window to its rows, capped near 80% of the screen with a hairline when it scrolls.
 
 Slack settings and the CLI proxy URL are written to `~/.config/notchivity/config.json`. The CLI proxy token is stored in macOS Keychain; other preferences live in UserDefaults.
 
@@ -226,4 +224,4 @@ swift build && .build/debug/Notchivity --screenshots screenshots
 
 That writes the bare views to `screenshots/raw/` and the five App Store images (expanded, peek, nudge, tab, setup), with the headline and background at 2880×1800, to `screenshots/framed/`. Headlines live in `Screenshots.render`. Both modes set a $60 daily and $400 weekly spend limit for that run only, so the strip shows its limit line; your saved limits are untouched.
 
-`--gallery <dir>` renders every state for design review: the default dashboard, loading, empty, errors, a stale list after a failed refresh, selection, overflow, Slack status and failure, the first-hover hint, a stress state (long, emoji, CJK and RTL text, every flag, every fault), a crowd (9 accounts, 50 PRs), the spend strip under every dashboard, the setup checklist with and without keyboard focus, the collapsed tab modes, all peeks and each Settings tab. Settings reads `~/.config/notchivity/config.json`, so point `CFFIXED_USER_HOME` at a scratch home to keep your own channel out of the images.
+`--gallery <dir>` renders every state for design review: the default dashboard, loading, empty, errors, a stale list after a failed refresh, selection, overflow, Slack status and failure, the first-hover hint, a stress state (long, emoji, CJK and RTL text, every flag, every fault), a crowd (9 accounts, 50 PRs), the spend strip under every dashboard, the setup checklist with and without keyboard focus, the collapsed tab modes, all peeks and each Settings section. Settings reads `~/.config/notchivity/config.json`, so point `CFFIXED_USER_HOME` at a scratch home to keep your own channel out of the images.

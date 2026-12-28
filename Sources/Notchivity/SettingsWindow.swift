@@ -57,10 +57,6 @@ final class SettingsNavigation: ObservableObject {
     init(tab: SettingsView.Tab = .general) { self.tab = tab }
 }
 
-/// House-style settings: black, a tab strip, plain rows separated by hairlines. Every control
-/// but the Slack fields writes through; those save on Return, focus loss, a pause in typing, tab switch,
-/// window resign-key, close or quit.
-/// There is no Save, and closing never loses an edit.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var setup: SetupModel
@@ -77,9 +73,6 @@ struct SettingsView: View {
     @State private var newSpendThreshold = ""
     @State private var proxyURL = Config.load().cliProxyURL ?? ""
     @State private var showingProxyConnection = false
-    /// The current tab's content height, so the window fits it; nil until first measured.
-    @State private var contentHeight: CGFloat?
-
     private enum SlackField { case channel, token }
 
     private static let needsApplications = "needs Notchivity in /Applications"
@@ -87,13 +80,22 @@ struct SettingsView: View {
     private static let narrowField: CGFloat = 60
     private static let maxThresholds = 8
 
-    static let width: CGFloat = 560
-    /// The window's height before the first tab is measured.
+    static let width: CGFloat = 660
     static let height: CGFloat = 580
-    /// The tab strip above the scroll area: its 34pt top inset, the tab labels and their padding.
-    private static let tabsHeight: CGFloat = 62
 
-    enum Tab: String, CaseIterable { case general = "General", prs = "PRs", usage = "Usage", notifications = "Notifications", displays = "Displays" }
+    enum Tab: String, CaseIterable {
+        case general = "General", prs = "PRs", usage = "Usage", notifications = "Notifications", displays = "Displays"
+
+        var icon: String {
+            switch self {
+            case .general: "slider.horizontal.3"
+            case .prs: "arrow.triangle.branch"
+            case .usage: "chart.pie"
+            case .notifications: "bell"
+            case .displays: "display"
+            }
+        }
+    }
 
     init(model: AppModel, navigation: SettingsNavigation) {
         self.model = model
@@ -104,29 +106,33 @@ struct SettingsView: View {
     private var tab: Tab { navigation.tab }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            tabs
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    switch tab {
-                    case .general: general
-                    case .prs: prs
-                    case .usage: usage
-                    case .notifications: notifications
-                    case .displays: displays
+        HStack(spacing: 0) {
+            sidebar
+            VStack(alignment: .leading, spacing: 0) {
+                Text(tab == .prs ? "Pull requests" : tab.rawValue)
+                    .font(.system(size: 19, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 22)
+                    .frame(height: 60)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch tab {
+                        case .general: general
+                        case .prs: prs
+                        case .usage: usage
+                        case .notifications: notifications
+                        case .displays: displays
+                        }
                     }
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 22)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentHeight = $0 }
+                .scrollBounceBehavior(.basedOnSize)
+                .id(tab)
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: scrollHeight)
-            // A capped tab closes on a hairline, as the notch's scrolling list does.
-            .overlay(alignment: .bottom) { if scrollCapped { Rectangle().fill(Color.rule).frame(height: 1) } }
         }
-        .frame(width: Self.width)
-        .background(Color.black)
+        .frame(width: Self.width, height: min(Self.height, (NSScreen.main?.visibleFrame.height ?? 900) * 0.8))
+        .background(Color(red: 0.055, green: 0.055, blue: 0.07))
         .foregroundStyle(.white)
         .font(.bodyStrong)
         .preferredColorScheme(.dark)
@@ -163,22 +169,20 @@ struct SettingsView: View {
         }
     }
 
-    /// Each tab sizes the window to its rows, as macOS settings windows do, up to 80% of the screen.
-    private var maxScrollHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 900) * 0.8 - Self.tabsHeight }
-    private var scrollHeight: CGFloat { min(contentHeight ?? Self.height - Self.tabsHeight, maxScrollHeight) }
-    private var scrollCapped: Bool { (contentHeight ?? 0) > maxScrollHeight }
-
-    /// Cmd-1 to Cmd-5 switch tabs, matching macOS Settings windows, and each tab's tooltip says so.
-    /// Every tab is Body Strong, so only colour marks the selected one and no width shifts.
-    private var tabs: some View {
-        HStack(spacing: 18) {
+    private var sidebar: some View {
+        VStack(spacing: 4) {
             ForEach(Array(Tab.allCases.enumerated()), id: \.element) { index, item in
                 Button {
                     navigation.tab = item
                 } label: {
-                    Text(item.rawValue)
-                        .foregroundStyle(tab == item ? .white : Color.dim)
-                        .padding(.vertical, 6)
+                    HStack(spacing: 9) {
+                        Image(systemName: item.icon).frame(width: 17)
+                        Text(item.rawValue)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                    .background(.white.opacity(tab == item ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
@@ -189,42 +193,44 @@ struct SettingsView: View {
             Spacer()
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isTabBar)
-        .padding(.horizontal, 20)
-        .padding(.top, 34)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.track).frame(height: 1) }
+        .padding(.horizontal, 10)
+        .padding(.top, 44)
+        .frame(width: 174)
+        .background {
+            ZStack {
+                Color.black
+                RadialGradient(colors: [.pink.opacity(0.24), .clear], center: UnitPoint(x: 0, y: 0.15), startRadius: 0, endRadius: 240)
+                RadialGradient(colors: [.purple.opacity(0.26), .clear], center: UnitPoint(x: 1, y: 0.38), startRadius: 0, endRadius: 230)
+                RadialGradient(colors: [Aurora.mint.opacity(0.19), .clear], center: UnitPoint(x: 0, y: 0.72), startRadius: 0, endRadius: 180)
+            }
+            .clipped()
+        }
+        .overlay(alignment: .trailing) { Color.white.opacity(0.08).frame(width: 1) }
     }
 
-    // MARK: Rows
-
-    /// A disabled row dims its title too, so switches that cannot change do not read as live.
-    /// `rule: false` for a title row whose control is the chip row below it: one hairline closes the pair,
-    /// and the title drops the row's minimum height so it sits on its chips.
-    /// A nil title leaves only the detail, for a note that applies to the whole section.
     private func row<Control: View>(
-        _ title: String?, detail: String? = nil, detailColor: Color = .dim, disabled: Bool = false, rule: Bool = true,
+        _ title: String, detail: String? = nil, detailColor: Color = Aurora.secondary, disabled: Bool = false, rule: Bool = true,
         @ViewBuilder control: () -> Control
     ) -> some View {
-        HStack(alignment: .center, spacing: 20) {
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                if let title { Text(title).foregroundStyle(disabled ? Color.dim : .white) }
+                Text(title).foregroundStyle(disabled ? Aurora.secondary : .white)
                 if let detail { Text(detail).font(.detail).foregroundStyle(detailColor) }
             }
-            Spacer()
+            Spacer(minLength: 0)
             control().disabled(disabled)
         }
         .padding(.top, 8)
         .padding(.bottom, rule ? 8 : 0)
-        // The dashboard's 43pt row, so Settings and the notch share one rhythm.
-        .frame(minHeight: rule ? ExpandedView.rowHeight : 0)
-        .overlay(alignment: .bottom) { if rule { Rectangle().fill(Color.rule).frame(height: 1) } }
+        .frame(minHeight: rule ? 41 : 0)
+        .overlay(alignment: .bottom) { if rule { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) } }
     }
 
     private func toggle(
-        _ title: String, detail: String? = nil, detailColor: Color = .dim, _ binding: Binding<Bool>, disabled: Bool = false
+        _ title: String, detail: String? = nil, detailColor: Color = Aurora.secondary, _ binding: Binding<Bool>, disabled: Bool = false
     ) -> some View {
         row(title, detail: detail, detailColor: detailColor, disabled: disabled) {
-            Toggle(title, isOn: binding).toggleStyle(.switch).labelsHidden().controlSize(.small)
+            Toggle(title, isOn: binding).toggleStyle(.switch).labelsHidden().controlSize(.small).tint(Aurora.mint)
         }
     }
 
@@ -244,16 +250,17 @@ struct SettingsView: View {
                             .lineLimit(1)
                             .fixedSize()
                             .padding(.horizontal, 9).padding(.vertical, 3)
-                            .background(selected ? Color.white : .clear)
-                            .foregroundStyle(selected ? .black : Color.dim)
+                            .background(selected ? Color.info : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(selected ? .black : Aurora.secondary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(title): \(option.1)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.stroke))
-            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .padding(2)
+            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.12)))
         }
     }
 
@@ -268,14 +275,14 @@ struct SettingsView: View {
                 }
             } label: {
                 chip {
-                    Text(options.first { $0.0 == binding.wrappedValue }?.1 ?? options.first?.1 ?? "").font(.detail)
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Color.dim)
+                    Text(options.first { $0.0 == binding.wrappedValue }?.1 ?? options.first?.1 ?? "").font(.detail).lineLimit(1).frame(maxWidth: 195, alignment: .trailing)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Aurora.secondary)
                 }
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
-            .fixedSize()
+            .frame(maxWidth: 240, alignment: .trailing)
             .accessibilityLabel(title)
             .accessibilityValue(options.first { $0.0 == binding.wrappedValue }?.1 ?? "")
         }
@@ -284,12 +291,21 @@ struct SettingsView: View {
     private func chip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 6, content: content)
             .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
             .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.stroke))
             .fixedSize()
     }
 
-    private func section(_ title: String) -> some View {
-        SectionTitle(title).padding(.top, 18)
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.title).accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 0, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .background(.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.09)))
+        }
     }
 
     private func link(_ title: String, action: @escaping () -> Void) -> some View {
@@ -297,8 +313,8 @@ struct SettingsView: View {
     }
 
     private func field(
-        _ title: String, detail: String? = nil, detailColor: Color = .dim, placeholder: String, _ binding: Binding<String>,
-        secure: Bool = false, width: CGFloat = 260, focus: SlackField? = nil
+        _ title: String, detail: String? = nil, detailColor: Color = Aurora.secondary, placeholder: String, _ binding: Binding<String>,
+        secure: Bool = false, width: CGFloat = 180, focus: SlackField? = nil
     ) -> some View {
         row(title, detail: detail, detailColor: detailColor) {
             chip {
@@ -315,16 +331,14 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: General
-
     private var inApplications: Bool { LoginItemManager.inApplications }
 
-    private var general: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @ViewBuilder private var general: some View {
+        section("Startup and setup") {
             if inApplications || !Notifier.shared.available {
                 toggle(
                     "Launch at login", detail: loginItem.lastError ?? (inApplications ? nil : Self.needsApplications),
-                    detailColor: loginItem.lastError == nil && inApplications ? .dim : .warn,
+                    detailColor: loginItem.lastError == nil && inApplications ? Aurora.secondary : .warn,
                     Binding(get: { loginItem.isEnabled }, set: { loginItem.setEnabled($0) }), disabled: !inApplications)
             } else {
                 row("Launch at login", detail: Self.needsApplications, detailColor: .warn) {
@@ -333,13 +347,14 @@ struct SettingsView: View {
             }
             row(
                 "Setup check", detail: setup.headline,
-                detailColor: setup.headlineNeedsLook ? .warn : .dim
+                detailColor: setup.headlineNeedsLook ? .warn : Aurora.secondary
             ) {
                 link("show") { model.openChecklist() }
             }
-            section("About")
+        }
+        section("About") {
             row("Version") {
-                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev").font(.detail).foregroundStyle(Color.dim)
+                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev").font(.detail).foregroundStyle(Aurora.secondary)
             }
             row("Quit Notchivity") {
                 link("quit") { NSApp.terminate(nil) }
@@ -347,15 +362,14 @@ struct SettingsView: View {
         }
     }
 
-    /// Typing saves after a pause, but a half-typed channel waits for Return, focus loss, a tab switch or close.
     /// How an ask posts, from the Slack setup check, so the note matches what the next ask will do.
     private var slackNote: (text: String, color: Color) {
-        let gesture = "then ⌘-click PRs, or right-click one"
-        guard let check = setup.checks.first(where: { $0.id == "slack" }) else { return (gesture, .dim) }
+        let gesture = "⌘-click several PRs or right-click one to ask for review."
+        guard let check = setup.checks.first(where: { $0.id == "slack" }) else { return (gesture, Aurora.secondary) }
         switch check.status {
         case .warn: return (check.detail ?? gesture, .warn)
-        case .pass: return ("\((check.detail ?? "").replacing("set up · ", with: "")) · \(gesture)", .dim)
-        case .fail, .off: return (gesture, .dim)
+        case .pass: return ("\((check.detail ?? "").replacing("set up · ", with: "")) · \(gesture)", Aurora.secondary)
+        case .fail, .off: return (gesture, Aurora.secondary)
         }
     }
 
@@ -399,51 +413,53 @@ struct SettingsView: View {
         return text.isEmpty ? nil : text
     }
 
-    // MARK: PRs
-
     /// A saved channel that is not an ID, so every ask would fail; not shown while one is being typed.
     private var channelIsBad: Bool {
         !slackDirty && trimmed(slack.slackChannel).map { !Config.isChannelID($0) } ?? false
     }
 
-    private var prs: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            row("Category order", detail: "drag, or ⌥← ⌥→ on a focused chip; leftmost is listed first", rule: false) { EmptyView() }
-            CategoryOrderView(order: Binding(get: { settings.categoryOrder }, set: { settings.categoryOrder = $0 }))
+    @ViewBuilder private var prs: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            section("Category order") {
+                CategoryOrderView(order: Binding(get: { settings.categoryOrder }, set: { settings.categoryOrder = $0 }))
+            }
+            Text("Drag to reorder, starting at the top left.").font(.detail).foregroundStyle(Aurora.secondary)
+        }
+        section("List display") {
             segmented(
-                "When the list is long", Binding(get: { settings.overflow }, set: { settings.overflow = $0 }),
-                options: [(.viewAll, "view all"), (.scroll, "scroll")])
-            segmented("Rows before overflow", $settings.rowsBeforeOverflow, options: [4, 6, 8, 10, 12].map { ($0, "\($0)") })
+                "Long lists", Binding(get: { settings.overflow }, set: { settings.overflow = $0 }),
+                options: [(.viewAll, "View all"), (.scroll, "Scroll")])
+            segmented("Visible rows", $settings.rowsBeforeOverflow, options: [4, 6, 8, 10, 12].map { ($0, "\($0)") })
             toggle("Hide drafts", $settings.hideDrafts)
             toggle("Show age", $settings.showAge)
-            section("Ask for review in Slack")
-            Group {
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            section("Ask for review in Slack") {
                 field(
-                    "Channel ID", detail: channelIsBad ? "not a channel ID · copy it from channel details › About" : "in channel details › About",
-                    detailColor: channelIsBad ? .warn : .dim, placeholder: "C0123456789", slackField(\.slackChannel), focus: .channel)
+                    "Channel ID", detail: channelIsBad ? "not a channel ID · copy it from channel details › About" : "Channel details › About",
+                    detailColor: channelIsBad ? .warn : Aurora.secondary, placeholder: "C0123456789", slackField(\.slackChannel), focus: .channel)
                 field(
-                    "Bot token", detail: "optional · needs chat:write", placeholder: "xoxb-…",
+                    "Bot token", detail: "Optional · needs chat:write", placeholder: "xoxb-…",
                     slackField(\.slackBotToken), secure: true, focus: .token)
             }
             .onSubmit { saveSlack() }
-            row(nil, detail: slackNote.text, detailColor: slackNote.color) { EmptyView() }
+            Text(slackNote.text).font(.detail).foregroundStyle(slackNote.color)
             if slackSaveFailed {
                 Text("could not update ~/.config/notchivity/config.json").font(.detail).foregroundStyle(Color.warn).padding(.top, 6)
             }
         }
     }
 
-    // MARK: Usage
-
-    private var usage: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @ViewBuilder private var usage: some View {
+        section("Accounts and alerts") {
             row("Quota source", detail: proxyURL.isEmpty ? "accounts on this Mac" : "CLI proxy · \(URL(string: proxyURL)?.host ?? proxyURL)") {
                 link("configure…") { showingProxyConnection = true }
             }
             segmented("Refresh interval", $settings.usageInterval, options: [120.0, 180.0, 300.0, 600.0].map { ($0, "\(Int($0 / 60)) min") })
             row("Notify when usage crosses", detail: "percent of every usage window, once per crossing", rule: false) { EmptyView() }
             thresholdChips($settings.thresholds, draft: $newThreshold)
-            section("Spend")
+        }
+        section("Spend") {
             field(
                 "Daily spend limit", detail: "whole dollars, empty for none", placeholder: "none", dollars($settings.dailySpendLimit),
                 width: Self.narrowField)
@@ -457,9 +473,9 @@ struct SettingsView: View {
                 disabled: noSpendLimit, rule: false
             ) { EmptyView() }
             thresholdChips($settings.spendThresholds, draft: $newSpendThreshold, disabled: noSpendLimit)
-            // Last, like "In the tab" on Displays, so the rows above do not read as part of it.
-            if !model.accounts.isEmpty {
-                section("Names")
+        }
+        if !model.accounts.isEmpty {
+            section("Account names") {
                 ForEach(model.accounts) { account in
                     field(account.label, detail: nameDetail(account), placeholder: "rename", accountName(account.id))
                 }
@@ -499,14 +515,14 @@ struct SettingsView: View {
         }
         let invalid = !draft.wrappedValue.isEmpty && pending == nil
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .leading), count: 5), spacing: 6) {
                 ForEach(values.wrappedValue, id: \.self) { value in
                     chip {
                         Text("\(Int(value))%").font(.detail)
                         Button {
                             values.wrappedValue.removeAll { $0 == value }
                         } label: {
-                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.dim)
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Aurora.secondary)
                                 .frame(width: 18, height: 18).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -522,11 +538,10 @@ struct SettingsView: View {
                 Text("1 to 100, not already listed").font(.detail).foregroundStyle(Color.warn)
             }
         }
-        .foregroundStyle(disabled ? Color.dim : .white)
+        .foregroundStyle(disabled ? Aurora.secondary : .white)
         .disabled(disabled)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: ExpandedView.rowHeight, alignment: .leading)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.rule).frame(height: 1) }
+        .frame(maxWidth: .infinity, minHeight: 41, alignment: .leading)
     }
 
     /// Whole dollars as text for a field; empty means no limit. Takes the integer part of what is
@@ -540,27 +555,31 @@ struct SettingsView: View {
             })
     }
 
-    // MARK: Notifications
-
     private var notifications: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            toggle("Peek in the notch on events", $settings.peekEnabled)
-            segmented(
-                "Peek duration", $settings.peekDuration, options: [2.0, 3.0, 5.0, 8.0].map { ($0, "\(Int($0)) s") },
-                disabled: !settings.peekEnabled)
-            section("Notification Center")
+        VStack(alignment: .leading, spacing: 18) {
+            section("Notch peek") {
+                toggle("Peek in the notch on events", $settings.peekEnabled)
+                segmented(
+                    "Peek duration", $settings.peekDuration, options: [2.0, 3.0, 5.0, 8.0].map { ($0, "\(Int($0)) s") },
+                    disabled: !settings.peekEnabled)
+            }
             if !Notifier.shared.available {
-                row("Permission", detail: Self.needsApplications, detailColor: .warn) { EmptyView() }
+                section("Notification Center") {
+                    row("Permission", detail: Self.needsApplications, detailColor: .warn) { EmptyView() }
+                }
             } else if let fix = setup.notificationFix {
-                row("Permission", detail: setup.notificationDetail, detailColor: .warn) { FixLink(fix: fix, setup: setup) }
+                section("Notification Center") {
+                    row("Permission", detail: setup.notificationDetail, detailColor: .warn) { FixLink(fix: fix, setup: setup) }
+                }
             }
             ForEach(NotificationGroup.allCases, id: \.self) { group in
-                Text(group.rawValue).font(.detail).foregroundStyle(Color.dim).padding(.top, 16).accessibilityAddTraits(.isHeader)
-                ForEach(Event.Kind.configurable.filter { NotificationGroup($0) == group }, id: \.self) { kind in
-                    toggle(
-                        kind.title,
-                        Binding(get: { settings.notifies(kind) }, set: { settings.setNotifies(kind, $0) }),
-                        disabled: !Notifier.shared.available || setup.notificationFix != nil)
+                section("Notification Center · \(group.rawValue)") {
+                    ForEach(Event.Kind.configurable.filter { NotificationGroup($0) == group }, id: \.self) { kind in
+                        toggle(
+                            kind.title,
+                            Binding(get: { settings.notifies(kind) }, set: { settings.setNotifies(kind, $0) }),
+                            disabled: !Notifier.shared.available || setup.notificationFix != nil)
+                    }
                 }
             }
         }
@@ -582,23 +601,22 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: Displays
-
     /// Whether any screen shows the tab: every notch-less Mac does, a notched one only with external displays on.
     private var tabShown: Bool {
         settings.externalDisplays || !NSScreen.screens.contains { $0.auxiliaryTopLeftArea != nil }
     }
 
-    private var displays: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    @ViewBuilder private var displays: some View {
+        section("Notch") {
             segmented("Hover delay", detail: "before the panel expands", $settings.hoverDelayMs, options: [0, 120, 250, 500].map { ($0, "\($0) ms") })
             let hotKeyTaken = settings.keyboardShortcut && model.hotKeyTaken
             toggle(
                 "Open with ⌃⌥N",
                 detail: hotKeyTaken ? "taken by another app" : "from any app; the panel lists its keys while you use them",
-                detailColor: hotKeyTaken ? .warn : .dim, $settings.keyboardShortcut)
+                detailColor: hotKeyTaken ? .warn : Aurora.secondary, $settings.keyboardShortcut)
             toggle("Show on external displays too", detail: "screens without a notch get a black tab at the top centre", $settings.externalDisplays)
-            section("In the tab")
+        }
+        section("In the tab") {
             toggle("Usage", detail: "usage % and bar for one account", $settings.collapsedUsage, disabled: !tabShown)
             menu(
                 "Account", $settings.underlineAccount,
@@ -633,102 +651,77 @@ private struct ThresholdDraftField: View {
     }
 }
 
-/// Drag-to-reorder chips for the PR categories. One drag gesture on the whole row (a
-/// per-chip gesture dies when the reorder rebuilds the chip). Slot positions are derived
-/// from measured chip widths, so the target index never flickers while frames animate.
-/// A focused chip moves with ⌥← / ⌥→ and keeps its focus as it goes.
-struct CategoryOrderView: View {
+/// Keep the gesture on the grid so moving a category never interrupts the drag.
+private struct CategoryOrderView: View {
     @Binding var order: [PRCategory]
-    @State private var widths: [PRCategory: CGFloat] = [:]
-    @State private var drag: (category: PRCategory, grabX: CGFloat)?
-    @State private var pointerX: CGFloat = 0
-    @FocusState private var focused: PRCategory?
-
-    private let spacing: CGFloat = 6
+    @GestureState private var drag: DragGesture.Value?
+    private let rowHeight: CGFloat = 34
 
     var body: some View {
-        HStack(spacing: spacing) {
-            ForEach(order, id: \.self) { category in
-                HStack(spacing: 6) {
-                    Dot(color: .tone(for: category), size: 7)
-                    Text(category.title).font(.detail)
+        GeometryReader { geometry in
+            let width = geometry.size.width / 2
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible())], spacing: 0) {
+                ForEach(order, id: \.self) { category in
+                    let moving = drag.map { order[index(at: $0.startLocation, width: width)] == category } ?? false
+                    HStack(spacing: 7) {
+                        Image(systemName: "circle.grid.2x3.fill").font(.system(size: 10)).foregroundStyle(Aurora.secondary)
+                        Text(category.title.prefix(1).uppercased() + category.title.dropFirst())
+                            .foregroundStyle(color(for: category))
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                    .background(.white.opacity(moving ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .offset(moving ? drag?.translation ?? .zero : .zero)
+                    .zIndex(moving ? 1 : 0)
+                    .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                        guard press.modifiers.contains(.option) else { return .ignored }
+                        move(category, by: press.key == .leftArrow ? -1 : 1)
+                        return .handled
+                    }
+                    // Dragging needs a pointer; these give the same reorder to the context menu and VoiceOver.
+                    .contextMenu {
+                        Button("Move earlier") { move(category, by: -1) }.disabled(order.first == category)
+                        Button("Move later") { move(category, by: 1) }.disabled(order.last == category)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityHint("position \((order.firstIndex(of: category) ?? 0) + 1) of \(order.count)")
+                    .accessibilityAction(named: "Move earlier") { move(category, by: -1) }
+                    .accessibilityAction(named: "Move later") { move(category, by: 1) }
                 }
-                .padding(.horizontal, 9).padding(.vertical, 4)
-                .background(Color.black)
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(drag?.category == category || focused == category ? Color(white: 0.5) : .stroke))
-                .background(GeometryReader { geo in Color.clear.preference(key: ChipWidths.self, value: [category: geo.size.width]) })
-                .offset(x: offset(for: category))
-                .zIndex(drag?.category == category ? 1 : 0)
-                .transaction { if drag?.category == category { $0.animation = nil } }
-                .focusable()
-                .focused($focused, equals: category)
-                .focusEffectDisabled()
-                .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
-                    guard press.modifiers.contains(.option) else { return .ignored }
-                    move(category, by: press.key == .leftArrow ? -1 : 1)
-                    return .handled
-                }
-                // Dragging needs a pointer; these give the same reorder to the context menu and VoiceOver.
-                .contextMenu {
-                    Button("Move Left") { move(category, by: -1) }.disabled(order.first == category)
-                    Button("Move Right") { move(category, by: 1) }.disabled(order.last == category)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityHint("position \((order.firstIndex(of: category) ?? 0) + 1) of \(order.count)")
-                .accessibilityAction(named: "Move Left") { move(category, by: -1) }
-                .accessibilityAction(named: "Move Right") { move(category, by: 1) }
             }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2).updating($drag) { value, state, _ in
+                state = value
+            }.onEnded { value in
+                let from = index(at: value.startLocation, width: width)
+                let to = index(at: value.location, width: width)
+                withAnimation(.easeOut(duration: 0.15)) {
+                    order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+                }
+            })
         }
-        .animation(.easeOut(duration: 0.15), value: order)
-        .onPreferenceChange(ChipWidths.self) { widths = $0 }
-        .contentShape(Rectangle())
-        .gesture(gesture)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: ExpandedView.rowHeight, alignment: .leading)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.rule).frame(height: 1) }
+        .frame(height: rowHeight * 2)
+        .padding(.vertical, 5)
+        .help("Drag or use ⌥← and ⌥→ to reorder")
     }
 
-    private var gesture: some Gesture {
-        DragGesture(minimumDistance: 2)
-            .onChanged { value in
-                if drag == nil {
-                    guard let hit = order.first(where: { slot(of: $0).contains(value.startLocation.x) }) else { return }
-                    drag = (hit, value.startLocation.x - slot(of: hit).mid)
-                }
-                guard let drag, let from = order.firstIndex(of: drag.category) else { return }
-                pointerX = value.location.x
-                let mid = pointerX - drag.grabX
-                let to = order.filter { $0 != drag.category && slot(of: $0).mid < mid }.count
-                if from != to { order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to) }
-            }
-            .onEnded { _ in withAnimation(.easeOut(duration: 0.15)) { drag = nil } }
+    private func index(at point: CGPoint, width: CGFloat) -> Int {
+        (point.y < rowHeight ? 0 : 2) + (point.x < width ? 0 : 1)
+    }
+
+    private func color(for category: PRCategory) -> Color {
+        switch category {
+        case .failing: Aurora.coral
+        case .needsAction: Aurora.amber
+        case .ready: Aurora.status(.good)
+        case .awaitingReview: Aurora.status(.waiting)
+        }
     }
 
     private func move(_ category: PRCategory, by step: Int) {
         guard let from = order.firstIndex(of: category), order.indices.contains(from + step) else { return }
         order.swapAt(from, from + step)
-    }
-
-    /// Where a chip rests in the row for the current order, from measured widths.
-    private func slot(of category: PRCategory) -> (mid: CGFloat, contains: (CGFloat) -> Bool) {
-        var x: CGFloat = 0
-        for item in order {
-            let width = widths[item] ?? 0
-            if item == category { return (x + width / 2, { $0 >= x && $0 <= x + width }) }
-            x += width + spacing
-        }
-        return (0, { _ in false })
-    }
-
-    private func offset(for category: PRCategory) -> CGFloat {
-        guard let drag, drag.category == category else { return 0 }
-        return pointerX - drag.grabX - slot(of: category).mid
-    }
-}
-
-private struct ChipWidths: PreferenceKey {
-    static let defaultValue: [PRCategory: CGFloat] = [:]
-    static func reduce(value: inout [PRCategory: CGFloat], nextValue: () -> [PRCategory: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
