@@ -81,7 +81,7 @@ components:
     rounded: "{rounded.control}"
     padding: "3px 9px"
   segmented-option-selected:
-    backgroundColor: "{colors.reading-white}"
+    backgroundColor: "{colors.notice-violet}"
     textColor: "{colors.panel-black}"
   chip:
     backgroundColor: "{colors.panel-black}"
@@ -106,16 +106,16 @@ The collapsed panel blends into the hardware notch. On expansion, a black header
 Black panel, white readings, one grey ramp for structure, four alarm lamps and one notice lamp.
 
 ### Primary
-- **Reading White** (#FFFFFF): All primary text, the collapsed usage bar fill under 75%, the selected state of a segmented control. White is the neutral reading, not an accent.
+- **Reading White** (#FFFFFF): All primary text, the collapsed usage bar fill under 75%. White is the neutral reading, not an accent.
 
 ### Neutral
-- **Panel Black** (#000000): Every background: notch shape, Settings window, chips. Never tinted.
-- **Dimmed Grey** (#787878): Secondary text: section titles, sub-labels, refs, ages, unselected tabs, header meta. The only grey used for type.
+- **Panel Black** (#000000): The hardware notch band and collapsed tab. Settings uses a near-black canvas.
+- **Dimmed Grey** (#787878): Secondary text: section titles, sub-labels, refs, ages, unselected tabs, header meta. Settings and the expanded panel use brighter secondary text on tinted surfaces.
 - **Past Bar Grey** (#5C5C5C, `Color.pastBar`): Past days' bars in the Spend Strip, at least 3:1 on black.
 - **Over Bar Grey** (#B3B3B3, `Color.overBar`): a past day's overage above the daily line.
 - **Standby Grey** (#404040): Status dot for a setup check that is switched off (denied notifications included), and for an unreviewed draft with no CI running.
-- **Stroke Grey** (#333333): 1px outlines on segmented controls, fields and chips in Settings. Brightens to #808080 while a chip is being dragged. Also the fill of a selected PR row that has keyboard or hover focus.
-- **Track Grey** (#212121): Empty portion of usage bars and the Settings tab-bar rule.
+- **Stroke Grey** (#333333): 1px outlines on fields and chips in Settings. Also the fill of a selected PR row that has keyboard or hover focus.
+- **Track Grey** (#212121): Empty portion of usage bars.
 - **Rule Grey** (#171717): Hairline separators between rows and above link lines.
 - **Hover Grey** (#141414): Row background on hover. The only hover treatment in the notch.
 
@@ -138,7 +138,7 @@ Black panel, white readings, one grey ramp for structure, four alarm lamps and o
 ### Hierarchy
 - The expanded panel uses 19pt ring readings, 22pt daily spend and 15pt weekly spend.
 - Account names and the list heading use 13pt semibold. PR titles use 13.5pt medium, with 11.5pt monospaced refs and 12pt status text.
-- Setup and Settings retain the compact 10.5–13pt scale.
+- Setup and Settings retain the compact 10.5–13pt scale, with a 19pt semibold heading for the active Settings pane.
 
 ### Named Rules
 **The Steady Digit Rule.** Every percentage, count, and countdown uses monospaced digits so the layout does not shift as values tick.
@@ -185,15 +185,15 @@ Standby Blue Detail text with 8px top padding and a Rule Grey hairline above. Us
 720px wide with 43px rows. Required checks that need a look first, failing rows on top. Passing checks, required and optional, fold into one dim "N passed" row with a "show" link. Optional checks that need a look follow under one "OPTIONAL" Section Title, with the "optional ·" prefix dropped from their details and their fix links in Dimmed Grey until hovered or focused, so the required fixes lead the eye. Passing and switched-off titles dim; only rows that need a look stay white. The header, in Body, reads "N to set up" in Caution Amber with "skip for now" (or "close" once nothing required fails). Until setup has passed, hovering before the first checks finish shows it reading "running checks…", with an amber Body line "click Always Allow in the macOS prompt" during the very first run; never when its failures were skipped. After setup has passed once (remembered across launches) it reads "N to fix" (failing and warning rows) with "close" and no skip. If setup passes while it is on screen it stays up, reading "setup done" (or "setup done · 2 optional off"), until the panel closes; Settings › General uses the same headline. Move to /Applications reads "copying…" on its link while it copies. From the keyboard, ↑↓ moves the same white-edged highlight as PR rows through the rows, Return applies the row's fix (a row without one says so), S skips the checklist (as "skip for now" does; the skip is remembered per set of failing checks, and "N to set up" stays quiet until a check outside it fails), P toggles the passed fold and Esc closes the panel; "↑↓ move · ↩ fix · s skip · p passed · esc close" shows once the arrows are in use, without "↩ fix" on a row that has none.
 
 ### Settings Controls
-- **Tabs:** Body Strong, white when selected, Dimmed Grey otherwise, 6px vertical padding, Track Grey rule beneath the bar. The window fits each tab's height, capped near 80% of the screen; a capped tab ends in a Rule Grey hairline.
-- **Rows:** label left, control right, at least 43px tall (8px vertical padding), Rule Grey hairline beneath; a title row whose control is the chip row below it has no minimum, so it sits on its chips. Setup checklist rows share the same 43px minimum.
-- **Segmented control:** 5px radius, Stroke Grey 1px outline, options 3px by 9px padding; selected option is white on black.
-- **Fields and chips:** 5px radius, Stroke Grey outline, 4px by 9px padding. Text fields are a chip holding right-aligned Body text; the CLI proxy sheet's full-width fields use 8px padding. Dragged chip outline brightens to #808080.
+- **Sidebar:** 174pt wide with static rose, violet and mint glows. Pair each label with a symbol and mark the selection with a translucent white fill. The 660 × 580pt window caps its height at 80% of the screen. Only the content below the pane heading scrolls.
+- **Groups:** 13pt semibold headings above lightly filled, outlined groups with 10pt corners. Labels sit left, controls right. Standard rows are at least 41pt tall with fine separators.
+- **Controls:** segmented options have 5pt corners and a violet selection with black text. Switches use mint.
+- **Category order:** two columns in reading order, with a grip and coloured status name. Drag, use ⌥←/⌥→ or choose Move earlier / Move later.
+- **Fields and chips:** 5px radius, Stroke Grey outline, 4px by 9px padding. Text fields are a chip holding right-aligned Body text; the CLI proxy sheet's full-width fields use 8px padding.
 - **Menu picker:** a chip holding the current value and a Dimmed Grey up-down chevron. Used where the options come from data (which account), so a segmented control would overflow.
-- **Links and status:** lowercase like the notch ("configure…", "show", "quit"). Switches, pickers and name fields write through; the Slack fields save as you type (the channel only once it looks like an ID, so a half-typed channel never switches Slack actions on; a pasted Slack channel link saves as its ID; a saved one that is not an ID turns its hint Caution Amber, "not a channel ID"; Launch at login's "needs Notchivity in /Applications" detail is Caution Amber too), and on Return, focus loss, tab switch, window close or quit. There is no Save. The CLI proxy sheet is the exception: it validates and stores a Keychain token, so it keeps native Cancel and Save buttons.
-- **Disabled rows:** the title dims to Dimmed Grey with the control. With no spend limit set, the spend-alert chips dim and disable ("set a limit above to use these").
-- **Group heading:** a notification group's title in Detail, Dimmed Grey, 16px above, with no rule.
-- **Threshold tokens:** Detail percentage with a bold 8px xmark in Dimmed Grey, committed on Return or when the field loses focus; add button is a 18px square with 4px radius.
+- **Links and status:** lowercase like the notch ("configure…", "show", "quit"). Switches, pickers and name fields write through; the Slack fields save as you type (the channel only once it looks like an ID, so a half-typed channel never switches Slack actions on; a pasted Slack channel link saves as its ID; a saved one that is not an ID turns its hint Caution Amber, "not a channel ID"; Launch at login's "needs Notchivity in /Applications" detail is Caution Amber too), and on Return, focus loss, section switch, window close or quit. There is no Save. The CLI proxy sheet is the exception: it validates and stores a Keychain token, so it keeps native Cancel and Save buttons.
+- **Disabled rows:** the title dims to secondary grey with the control. With no spend limit set, the spend-alert chips dim and disable ("set a limit above to use these").
+- **Threshold tokens:** percentages wrap after five columns. Return or focus loss commits a valid percentage. Each token has a remove button.
 
 ## 6. Do's and Don'ts
 
