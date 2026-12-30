@@ -47,7 +47,7 @@ flowchart LR
 
 | Part | Job | Where |
 |---|---|---|
-| Notch panels | One borderless panel per screen: hover, keyboard, the ⌃⌥N hot key | [NotchWindowController.swift](Sources/Notchivity/NotchWindowController.swift) |
+| Notch panels | A borderless panel on each notched screen (the first screen if none has a notch), or on every screen with external displays on: hover, keyboard, the ⌃⌥N hot key | [NotchWindowController.swift](Sources/Notchivity/NotchWindowController.swift) |
 | AppModel | Owns all live state, the poll timers and the peek queue | [AppModel.swift](Sources/Notchivity/AppModel.swift) |
 | UsageReader | Merges every usage source into one list of accounts | [UsageReader.swift](Sources/NotchivityKit/UsageReader.swift) |
 | SpendReader | Prices this week's tokens from session logs | [Spend.swift](Sources/NotchivityKit/Spend.swift) |
@@ -99,13 +99,13 @@ stateDiagram-v2
     [*] --> C
     C --> P: "event queued"
     P --> C: "duration elapsed, or peek with a link clicked"
-    C --> E: "hover or ⌃⌥N"
+    C --> E: "hover, or a keyboard-path open"
     P --> E: "hover (600 ms or more), ⌃⌥N, or peek without a link clicked"
     E --> C: "hover out, Esc, ⌃⌥N, or keyboard lost with pointer outside"
     E --> P: "closed with a peek pending"
 ```
 
-A panel opened from the keyboard ignores hover-out. A peek's timer starts only once it is on screen.
+A keyboard-path open is ⌃⌥N, the collapsed notch's accessibility action, "show" in Settings, the welcome peek, or a clicked notification with no link that is not a fault. A panel opened that way ignores hover-out. A peek's timer starts only once it is on screen.
 
 ## Boundaries and constraints
 
