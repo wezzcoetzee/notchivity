@@ -27,7 +27,7 @@ The combination and the restraint together: every Claude, Codex, Grok Build and 
 ## Operating Context
 
 - MacBooks with a hardware notch, plus notch-less external displays where a small black tab stands in for the notch.
-- Claude Code accounts discovered locally via `CLAUDE_CONFIG_DIR`, Codex and Grok Build usage snapshots, or a remote CLI proxy as the quota source. Antigravity is read through its own CLI beside either.
+- Claude Code accounts discovered locally from `~/.claude` and each `~/.claude-*` directory, Codex and Grok Build usage snapshots, or a remote CLI proxy as the quota source. Antigravity is read through its own CLI beside either.
 - GitHub via the user's existing `gh auth`; PRs are `is:pr is:open author:@me`.
 - Slack (bot token, or `claude -p` with a Slack MCP fallback) for review asks.
 - Distribution: open source, DMG and ZIP on GitHub Releases, ad-hoc signed, not notarized. First launch needs Open Anyway or clearing quarantine.
@@ -39,17 +39,17 @@ Durable features future work must preserve:
 - Three notch states: **collapsed** (matches the hardware notch), **peek** (one line for ~3 s after an event), **expanded** (usage rings and weekly spend above PRs grouped failing → needs action → ready → awaiting review).
 - **Spend:** Claude Code, Codex and Grok Build tokens from their local session logs priced at API list prices, today and this week with a bar per day, plus optional daily and weekly limits that alert once per crossing.
 - **Slack review asks:** right-click a PR or cmd-click several to ask for review in one Slack message; later asks post a reminder in the same thread. "Ask for review" is the one name for this everywhere.
-- **External display tab:** usage % with underline and failing / needs-action counts or dots on notch-less screens, configurable per display.
+- **External display tab:** usage % with underline and failing / needs-action counts or dots on notch-less screens, configured once for all of them in Settings › Displays.
 - **CLI proxy quota source** as an alternative to local discovery.
 - **Keyboard access:** ⌃⌥N opens the notch from any app; arrows, Return, Space and Esc work the PR list.
 - **First-run setup checks:** a checklist with a fix on each failing row; the collapsed notch shows "N to set up" until it passes.
-- Failed fetches are counted once in the header; its "fix" opens the setup checklist, which carries each fix. Columns name what is affected in grey; hover reveals the full sentence.
+- Failed fetches show once in the header: a lone fault by name with its own fix (a PR fault's fix sits in the PR list), several as a count whose "fix" opens the setup checklist. The usage rings and PR list name what is affected in grey; hover reveals the full sentence.
 - Notification Center posting per event type; thresholds fire once per crossing and re-arm on reset; nothing fires on the first fetch after launch.
 - Settings is a standard macOS Settings window (General, PRs, Usage, Notifications, Displays); it is the only surface outside the notch.
 
 Terminology: collapsed, peek, expanded, tab, setup check, ask for review, failing, needs action, ready, awaiting review.
 
-Constraints: no AppKit in `NotchivityKit`; builds need the full Xcode toolchain; launch at login and notifications need the app bundle in /Applications.
+Constraints: no AppKit in `NotchivityKit`; builds need the full Xcode toolchain; notifications need the `.app` bundle; launch at login needs that bundle in /Applications.
 
 Open: whether to pursue notarization or Mac App Store distribution. Undecided; do not design for or claim either.
 
