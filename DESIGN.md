@@ -205,7 +205,8 @@ Standby Blue Detail text with 8px top padding and a Rule Grey hairline above. Us
 
 ### Don't:
 - **Don't** build anything from boringNotch or Dynamic Island clones: no media player, no bouncy island physics, no glassy or blurred chrome.
-- **Don't** show anything in the collapsed hardware notch except "N to set up".
+- **Don't** show anything in the collapsed hardware notch except "N to set up". Faults after first-run setup stay silent there: they surface as one peek and the header's issue count. (Decided 2026-11-18.)
+- **Don't** show usage as percent remaining. It is always percent used, and tooltips and VoiceOver say "used". (Decided 2026-11-18.)
 - **Don't** repeat an event, and never peek on the first fetch after launch.
 - **Don't** use exclamation marks, encouragement, or chatter in copy. No em dashes.
 - **Don't** open modals inside the notch. Inline states (loading…, nothing open, error line) only.

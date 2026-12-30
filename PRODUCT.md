@@ -1,7 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
 ## Register
 
 product
@@ -10,7 +8,7 @@ product
 
 macos
 
-Native SwiftUI app with an AppKit `NSPanel` over the notch, macOS 14+. Not one of Impeccable's web/ios/android/adaptive values; follow macOS Human Interface conventions (menu bar extras, Control Centre, standard Settings window).
+Native SwiftUI app with an AppKit `NSPanel` over the notch, macOS 14+. Follow macOS Human Interface conventions (menu bar extras, Control Centre, standard Settings window).
 
 ## Users
 
